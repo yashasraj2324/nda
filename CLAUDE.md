@@ -33,7 +33,7 @@ The main session is the **engineering manager**: it plans, delegates, integrates
 Only edit what you own. To change another owner's area, report the need to the engineering manager. Changes to `app/contracts.py` go through fde-lead.
 
 ## Stack
-Python 3.13, FastAPI, SQLite (WAL) on a persistent disk, server-rendered console with a little JavaScript, pytest. One deployable service. Add a dependency only with a reason in `docs/decisions.md`.
+Python 3.13, FastAPI on Vercel (serverless: hosted Postgres in production, scheduled tick for polling and reminders), NVIDIA API for the LLM, server-rendered console with a little JavaScript, pytest. One deployable service. Add a dependency only with a reason in `docs/decisions.md`.
 
 ## Test hooks (keep exactly; enabled only when `ENABLE_EVAL_HOOKS=1`)
     POST /api/eval/conversations                 {"awb","tms_api_key"} -> {"conversation_id","messages":[{"text"}]}
