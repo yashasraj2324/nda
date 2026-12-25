@@ -141,7 +141,7 @@ def test_lost_response_then_restart_is_one_reattempt_and_the_agent_hears(make, h
     with pytest.raises(Crash):
         world.submit()
     world.boot()
-    world.clock.sleep(61)
+    world.clock.sleep(121)
     report = world.tick()
     assert report.writes_resolved == 1 and report.errors == 0
     assert [s for _, s in world.agent.resolved] == [OutboxStatus.CONFIRMED]
@@ -321,6 +321,19 @@ def test_a_conversation_left_unopened_is_retried(make):
     world.clock.sleep(120)
     assert world.tick().contacted == 1
     assert len(world.store.conversations.search(world.tenant)) == 1
+
+
+@pytest.mark.parametrize("channel,retried", [
+    (Channel.WEB, True), (Channel.TELEGRAM, True), (Channel.EVAL, False)])
+def test_which_unopened_conversations_get_their_opening(make, channel, retried):
+    world = make(1)
+    world.tick()  # learns the NDR; contacted here
+    add_ndr(world.fake, 1)
+    world.store.ndrs.upsert(world.tenant, world.client.find_ndr("AWB00001"))
+    make_conversation(world, "NDR00001", "AWB00001", channel=channel)
+    world.clock.sleep(61)
+    world.tick()
+    assert ("AWB00001" in world.agent.started) is retried
 
 
 @pytest.mark.parametrize("settings", [{"auto_contact": False}, {"contact_batch": 0}])

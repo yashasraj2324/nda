@@ -18,7 +18,7 @@ fieldset{max-width:640px;border:1px solid #ccc;margin:8px 0}
 </style>
 <script src="/console/app.js" defer></script>
 </head>
-<body>
+<body{% if conv %} data-refresh="/console/c/{{ conv.id }}"{% endif %}>
 <nav>
 <a href="/console{% if tenant %}?tenant={{ tenant|urlencode }}{% endif %}">Shipments</a>
 <a href="/console/metrics{% if tenant %}?tenant={{ tenant|urlencode }}{% endif %}">Metrics</a>

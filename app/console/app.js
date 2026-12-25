@@ -1,4 +1,14 @@
 "use strict";
+document.addEventListener("click", (event) => {
+  const id = event.target.dataset && event.target.dataset.copy;
+  if (!id) return;
+  const field = document.getElementById(id);
+  field.select(); // if the clipboard is refused, Ctrl+C still works
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(field.value).then(() => { event.target.textContent = "Copied"; }, () => {});
+  }
+});
+
 // Refreshes the parts marked data-live every 10 s without touching a half-typed form.
 document.addEventListener("submit", (event) => {
   const question = event.target.dataset.confirm;
@@ -11,7 +21,7 @@ document.addEventListener("submit", (event) => {
 setInterval(async () => {
   if (document.hidden || !document.querySelector("[data-live]")) return;
   try {
-    const response = await fetch(window.location.href, { credentials: "same-origin" });
+    const response = await fetch(document.body.dataset.refresh || window.location.href, { credentials: "same-origin" });
     if (!response.ok) return;
     const fresh = new DOMParser().parseFromString(await response.text(), "text/html");
     for (const old of document.querySelectorAll("[data-live]")) {

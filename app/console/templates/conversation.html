@@ -8,7 +8,7 @@
 
 <div id="status" data-live>
 <p>
-<b>Status:</b> {{ conv.state.value|label }} &middot; <b>Brand:</b> {{ conv.brand }} &middot;
+<b>Status:</b> {{ conv.state.value|label }} &middot; <b>Channel:</b> {{ conv.channel.value }} &middot; <b>Brand:</b> {{ conv.brand }} &middot;
 <b>Reason:</b> {{ conv.reason_code|label }} &middot; <b>Language:</b> {{ conv.language.value }}
 {% if conv.outcome %}&middot; <b>Outcome:</b> {% set c = conv %}{% include "outcome.html" %}{% endif %}
 </p>
@@ -18,6 +18,17 @@
 
 <p><a href="{{ chat_url }}" target="_blank" rel="noopener noreferrer">Customer chat page</a>
 <small>The customer's private link. Anything typed there counts as the customer's own reply.</small></p>
+{% if can_link_telegram %}
+<form method="post" action="/console/c/{{ conv.id }}/telegram-link">
+<button>Get Telegram link to copy</button>
+<small>Single use, 24 hours; a new link cancels the earlier unused one. Whoever opens it first gets this conversation: send it only to the customer.</small>
+</form>
+{% endif %}
+{% if telegram_url %}
+<p class="ok">Shown once. Expires {{ telegram_expires|ist }} IST.<br>
+<input id="telegram-url" readonly size="70" value="{{ telegram_url }}" aria-label="Telegram link">
+<button type="button" data-copy="telegram-url">Copy Telegram link</button></p>
+{% endif %}
 {% if ndr %}
 <p><b>Customer:</b> {{ ndr.customer.name|mask }} &middot; phone {{ phone }}<br>
 <b>Address on NDR:</b> {{ ndr.address.line1|mask }}, {{ ndr.address.landmark or "no landmark" }}, {{ ndr.address.city }} {{ ndr.address.pincode }}<br>

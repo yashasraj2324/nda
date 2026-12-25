@@ -107,6 +107,8 @@ def _mask_number(match: re.Match[str]) -> str:
 
 _PLACEHOLDER = re.compile(r"<(?:NAME|PHONE|PINCODE)>")
 _SHORT_NUMBER = re.compile(r"\d{1,2}(?:st|nd|rd|th|am|pm)?")
+_AMBIGUOUS = frozenset("do one ek दो एक".split())
+_CLOCK_WORDS = frozenset(("mani", "மணி"))
 
 
 def _tokens(text: str) -> list[str]:
@@ -121,17 +123,26 @@ def safe_for_llm(text: str) -> bool:
     if len(text) > MAX_LLM_CHARS or "<ADDRESS>" in text or _ADDRESS.search(text):
         return False
     rest = _PLACEHOLDER.sub(" ", unicodedata.normalize("NFKC", text).replace("\u2019", "'"))
-    numbers = counted = 0
+    short = strong = everything = run = 0
+    previous = ""
     for token in _tokens(rest):
-        if _SHORT_NUMBER.fullmatch(token):
-            numbers += 1
-        elif token not in WORDS and token not in NUMBER_WORDS:
+        digits = bool(_SHORT_NUMBER.fullmatch(token))
+        if not digits and token not in WORDS and token not in NUMBER_WORDS:
             return False
-        # "do", "one" and the like are words too: a run of them is a number.
-        counted = counted + 1 if token in NUMBER_WORDS or token.isdigit() else 0
-        if counted > 2:
+        # "mani" is the time after a number, and a common name anywhere else.
+        if token in _CLOCK_WORDS and not (previous.isdigit() or previous in NUMBER_WORDS):
             return False
-    return numbers <= 2
+        # "do", "one" and the like are words too, so they only count towards
+        # a run and a looser total. Filler between digits must not hide a number.
+        number = digits or token in NUMBER_WORDS or token in _AMBIGUOUS
+        short += digits
+        everything += number
+        strong += number and token not in _AMBIGUOUS
+        run = run + 1 if number else 0
+        if run > 2:
+            return False
+        previous = token
+    return short <= 2 and strong <= 2 and everything <= 5
 
 
 class DefaultRedactor:

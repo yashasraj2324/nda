@@ -2,6 +2,7 @@
 agent and writeback."""
 
 import logging
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 from app.contracts import (
     IST, Channel, Conversation, Event, HandoffReason, InvalidTransition, Message, NdrEvent,
     OutboundMessage, OutboxStatus, PincodeInfo, SendBlocked, Sender, State, TimelineEvent,
-    TimelineKind, TurnResult, WritebackResult, next_state,
+    TimelineKind, TurnResult, WritebackResult, next_state, telegram_token_hash,
 )
 
 AUTH = ("ops", "pa55-word")
@@ -362,6 +363,61 @@ def test_real_agent_refuses_an_opted_out_customer(env):
     env.c.store.opt_outs.add(env.tenant, PHONE, awb="A1", at=NOW)
     assert env.post(conv, "message", text="hello").status_code == 409
     assert env.c.store.conversations.messages(conv.id) == []
+
+
+# -- telegram -----------------------------------------------------------------
+def telegram_on(env, username="@dellivery_bot"):
+    from pydantic import SecretStr
+
+    for name, value in (("telegram_bot_token", SecretStr("1:token")),
+                        ("telegram_webhook_secret", SecretStr("s3cret")),
+                        ("telegram_bot_username", username)):
+        object.__setattr__(env.c.settings, name, value)
+
+
+def test_channel_is_shown_and_filtered(env):
+    env.add("A1")
+    conv = env.add("A2")
+    conv = env.c.store.conversations.get(conv.id)
+    conv.channel = Channel.TELEGRAM
+    env.c.store.conversations.save(conv)
+    assert rows(env.get(channel="telegram")) == {"A2"}
+    assert rows(env.get(channel="web")) == {"A1"}
+    assert "<b>Channel:</b> telegram" in env.get(f"/console/c/{conv.id}")
+
+
+def test_telegram_link_is_shown_once_and_never_logged(env, caplog):
+    telegram_on(env)
+    conv = env.add("A1")
+    page = env.get(f"/console/c/{conv.id}")
+    assert "telegram-link" in page and "t.me" not in page
+    assert env.client.get(f"/console/c/{conv.id}/telegram-link").status_code == 405
+    with caplog.at_level(logging.DEBUG):
+        response = env.post(conv, "telegram-link")
+    assert response.status_code == 200
+    url = re.search(r'value="(https://t\.me/dellivery_bot\?start=[\w-]+)"', response.text)[1]
+    token = url.split("=", 1)[1]
+    assert f'data-refresh="/console/c/{conv.id}"' in response.text
+    assert token not in caplog.text and all(token not in str(vars(r)) for r in caplog.records)
+    assert token not in env.get(f"/console/c/{conv.id}")  # gone, timeline included
+    # the real store holds a hash that the link's token redeems
+    assert env.c.store.telegram.redeem(telegram_token_hash(token), 42, now=NOW) == conv.id
+    env.client.auth = None
+    assert env.post(conv, "telegram-link").status_code == 401
+
+
+def test_telegram_link_refused(env):
+    conv = env.add("A1")
+    assert "telegram-link" not in env.get(f"/console/c/{conv.id}")
+    assert env.post(conv, "telegram-link").status_code == 409  # not configured
+    telegram_on(env, username="")
+    assert "telegram-link" not in env.get(f"/console/c/{conv.id}")
+    assert env.post(conv, "telegram-link").status_code == 409
+    telegram_on(env)
+    gone = env.add("A2", state=State.OPTED_OUT)
+    assert "telegram-link" not in env.get(f"/console/c/{gone.id}")
+    response = env.post(gone, "telegram-link")
+    assert response.status_code == 409 and "t.me" not in response.text
 
 
 # -- desk outcomes ------------------------------------------------------------

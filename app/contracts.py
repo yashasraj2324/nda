@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 from datetime import date, datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any, Literal, Mapping, Protocol, Sequence
@@ -85,6 +86,7 @@ class Slot(StrEnum):
 class Channel(StrEnum):
     WEB = "web"
     EVAL = "eval"
+    TELEGRAM = "telegram"  # set only by AgentService.connect_telegram
 
 
 class Action(StrEnum):
@@ -666,11 +668,25 @@ class SendBlocked(Exception):
 
 class ChannelAdapter(Protocol):
     """app/channels. The single outbound path: checks the opt-out list and the
-    guard, then stores the message and a timeline event."""
+    guard, then stores the message and a timeline event.
+
+    Conversation.channel TELEGRAM: after the checks and the store, also
+    TelegramSender.deliver to TelegramRepo.chat_for(conversation.id). No chat
+    bound, or delivery failed: send still returns the Message and never raises
+    for it. The MESSAGE_OUT event data then has "delivered": True or False."""
 
     def send(self, conversation: Conversation, message: OutboundMessage, *,
              sender: Sender = Sender.AGENT,
              is_opt_out_confirmation: bool = False) -> Message: ...
+
+
+class TelegramSender(Protocol):
+    """app/channels/telegram.py, over httpx. Only the ChannelAdapter and the
+    webhook's unbound-chat notice use it. The bot token is in the request URL:
+    never log URLs, exception text, the token or chat ids."""
+
+    def deliver(self, chat_id: int, text: str) -> bool:
+        """Plain text, short timeout. False on any failure. Never raises."""
 
 
 class TurnResult(Model):
@@ -704,6 +720,15 @@ class AgentService(Protocol):
     def release(self, conversation_id: str) -> None: ...
 
     def operator_message(self, conversation_id: str, text: str) -> TurnResult: ...
+
+    def connect_telegram(self, token: str, chat_id: int, *,
+                         deadline: Deadline) -> TurnResult | None:
+        """For "/start <token>". The only code that sets channel = TELEGRAM.
+        Redeems the token (TelegramRepo.redeem); None if unknown, used or
+        expired, with nothing changed. Otherwise, under the conversation lock:
+        save the channel, then send through the ChannelAdapter one reviewed
+        message saying where things stand (NEW: the normal opening). Opted out
+        or HUMAN: sends nothing. The token is not stored as a customer message."""
 
 
 # =============================================================================
@@ -805,7 +830,36 @@ class CursorRepo(Protocol):
     def set(self, name: str, value: str) -> None: ...
 
 
+class TelegramRepo(Protocol):
+    """Deep-link tokens, chat bindings and update dedupe. A chat has at most one
+    conversation and a conversation at most one chat (both unique)."""
+
+    def add_link(self, token_hash: str, conversation_id: str, *,
+                 expires_at: datetime, now: datetime) -> None:
+        """Store the hash only. Revokes the conversation's earlier unused links."""
+
+    def redeem(self, token_hash: str, chat_id: int, *, now: datetime) -> str | None:
+        """Atomic: of concurrent calls exactly one wins. If the link is unused and
+        now < expires_at, mark it used and bind the chat, dropping the chat's
+        old binding and the conversation's old chat; return the conversation_id.
+        Otherwise None and nothing changes."""
+
+    def conversation_for(self, chat_id: int) -> str | None:
+        """The only way an incoming chat message finds a conversation."""
+
+    def chat_for(self, conversation_id: str) -> int | None: ...
+
+    def stale_conversation_for(self, chat_id: int) -> str | None:
+        """The conversation this chat was bound to before a newer link moved that
+        conversation to another chat. None while the chat has a current binding.
+        Only so that a STOP from it can still be honoured."""
+
+    def claim_update(self, update_id: int, *, now: datetime) -> bool:
+        """True the first time only, across restarts. Claim before processing."""
+
+
 class Store(Protocol):
+    telegram: TelegramRepo
     tenants: TenantRepo
     ndrs: NdrRepo
     conversations: ConversationRepo
@@ -815,6 +869,41 @@ class Store(Protocol):
     locks: LockRepo
     rate: RateLimitRepo
     cursors: CursorRepo
+
+
+# =============================================================================
+# Telegram deep links
+# =============================================================================
+TELEGRAM_LINK_TTL = timedelta(hours=24)
+
+
+class TelegramLink(Model):
+    url: SecretStr  # contains the token: show to the operator, never log or store
+    expires_at: datetime
+
+
+class LinkUnavailable(Exception):
+    """No link for this conversation: eval channel, opted out or unknown NDR."""
+
+
+def telegram_token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def create_telegram_link(store: Store, conversation: Conversation, *,
+                         bot_username: str, now: datetime) -> TelegramLink:
+    """The console's one call. Does not change the conversation or send anything."""
+    if conversation.channel is Channel.EVAL or conversation.state is State.OPTED_OUT:
+        raise LinkUnavailable
+    ndr = store.ndrs.get(conversation.tenant_id, conversation.ndr_id)
+    if ndr is None or store.opt_outs.is_opted_out(conversation.tenant_id, ndr.customer.phone):
+        raise LinkUnavailable
+    token = secrets.token_urlsafe(32)  # 43 chars of A-Za-z0-9_-; Telegram allows 64
+    expires_at = now + TELEGRAM_LINK_TTL
+    store.telegram.add_link(telegram_token_hash(token), conversation.id,
+                            expires_at=expires_at, now=now)
+    url = f"https://t.me/{bot_username.removeprefix('@')}?start={token}"
+    return TelegramLink(url=SecretStr(url), expires_at=expires_at)
 
 
 # =============================================================================

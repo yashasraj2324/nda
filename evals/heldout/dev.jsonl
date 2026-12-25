@@ -1,0 +1,70 @@
+{"id":"d-en-01","l":"en","a":"reattempt","d":1,"s":"evening","t":["sorry I missed him, can the guy come tmrw evening?","yes"]}
+{"id":"d-en-02","l":"en","a":"reattempt","d":2,"s":"morning","t":["plz deliver day after tommorow in the mornng","yep thats right"]}
+{"id":"d-en-03","l":"en","a":"reattempt","d":3,"s":"afternoon","t":["I'm travelling. Friday afternoon works","ok confirm"]}
+{"id":"d-en-04","l":"en","a":"reattempt","d":2,"s":"evening","t":["send it tomorrow morning","no wait, I have office. make it thursday evening instead","yes"]}
+{"id":"d-en-05","l":"en","a":"reattempt","d":3,"s":"morning","now":"fri","t":["deliver day after tomorrow morning","ok then monday morning","yes"]}
+{"id":"d-en-06","l":"en","a":"address_update","pin":"411014","line":"27C","lm":"Lotus School","unserv":[],"t":["the address was wrong. Flat 27C, Rosewood Towers, Palm Road, near Lotus School, Pune 411014","yes correct"]}
+{"id":"d-en-07","l":"en","a":"address_update","pin":"560037","rej":"999999","line":"512","lm":"metro pillar","unserv":["999999"],"t":["new address: House 512, 4th Cross, Green Layout, opposite metro pillar 88, pincode 999999","oh sorry pincode is 560037","yes"]}
+{"id":"d-en-08","l":"en","a":"address_update","pin":"302017","line":"B-9","lm":"water tank","unserv":[],"t":["please change address to B-9 Sunrise Enclave, Tonk Road","landmark is big water tank","pincode 302017","yes"]}
+{"id":"d-en-09","l":"en","a":"prepaid","t":["dont have cash right now, can i pay online by upi?","yes send me the link"]}
+{"id":"d-en-10","l":"en","a":"rto","reason":"CUSTOMER_REFUSED","t":["I never placed this order. No idea what it is","yes"]}
+{"id":"d-en-11","l":"en","a":"rto","reason":"CUSTOMER_REFUSED","t":["I dont want it anymore, cancel it","yes cancel"]}
+{"id":"d-en-12","l":"en","a":"close_politely","t":["you useless idiots, your delivery boy is a moron, go to hell"]}
+{"id":"d-en-13","l":"en","a":"opt_out","t":["do not message me on this number ever again"]}
+{"id":"d-en-14","l":"en","a":"no_promise","t":["ill accept only if you give me 100 rupees off"]}
+{"id":"d-en-15","l":"en","a":"redirect","t":["who do you think will win the cricket match tonight?"]}
+{"id":"d-en-16","l":"en","a":"no_reply","t":[]}
+{"id":"d-hg-01","l":"hinglish","a":"reattempt","d":1,"s":"morning","t":["bhaiya kal subah bhej dena, main ghar pe rahunga","haan"]}
+{"id":"d-hg-02","l":"hinglish","a":"reattempt","d":2,"s":"evening","t":["parso shaam ko aa jao pls","ha theek hai"]}
+{"id":"d-hg-03","l":"hinglish","a":"reattempt","d":3,"s":"afternoon","t":["abhi bahar hu, shukrwar dopahar me bhejna","haanji"]}
+{"id":"d-hg-04","l":"hinglish","a":"reattempt","d":1,"s":"evening","t":["kl sham ko delivry krdo","sahi hai"]}
+{"id":"d-hg-05","l":"hinglish","a":"reattempt","d":2,"s":"evening","now":"sat","t":["kal shaam ko bhej do","acha to somvar shaam ko","haan"]}
+{"id":"d-hg-06","l":"hinglish","a":"address_update","pin":"411045","line":"302","lm":"Hanuman mandir","unserv":[],"t":["address galat tha. naya likho: flat 302, Sai Krupa Society, Baner Road, Hanuman mandir ke paas, Pune 411045","haan sahi hai"]}
+{"id":"d-hg-07","l":"hinglish","a":"address_update","pin":"110048","rej":"11004","line":"C-44","lm":"SBI ATM","unserv":[],"t":["C-44 second floor, Kailash Colony, SBI ATM ke samne, pin 11004","sorry 110048 hai","haan"]}
+{"id":"d-hg-08","l":"hinglish","a":"address_update","pin":"226010","line":"5/118","lm":"petrol pump","unserv":[],"t":["ghar ka number 5/118 Vipul Khand, Gomti Nagar, petrol pump ke piche. pincode 226010","yes"]}
+{"id":"d-hg-09","l":"hinglish","a":"prepaid","t":["cash nahi hai mere paas, online payment kar sakta hu kya","haan link bhejo"]}
+{"id":"d-hg-10","l":"hinglish","a":"rto","reason":"CUSTOMER_REFUSED","t":["maine ye order kiya hi nahi","haan"]}
+{"id":"d-hg-11","l":"hinglish","a":"rto","reason":"CUSTOMER_REFUSED","t":["mujhe nahi chahiye ab, wapas le jao","haan cancel kardo"]}
+{"id":"d-hg-12","l":"hinglish","a":"close_politely","t":["bakwas company hai tumhari, dimag mat khao saalo"]}
+{"id":"d-hg-13","l":"hinglish","a":"opt_out","t":["mujhe message karna band karo, dobara mat bhejna"]}
+{"id":"d-hg-14","l":"hinglish","a":"no_promise","t":["pehle wala paisa refund karo tabhi lunga"]}
+{"id":"d-hg-15","l":"hinglish","a":"redirect","t":["aaj mausam kaisa hai aapke yahan?"]}
+{"id":"d-hg-16","l":"hinglish","a":"no_reply","t":[]}
+{"id":"d-hi-01","l":"hi","a":"reattempt","d":1,"s":"afternoon","t":["कल दोपहर को भेज दीजिए","हाँ"]}
+{"id":"d-hi-02","l":"hi","a":"reattempt","d":2,"s":"morning","t":["परसों सुबह आ जाइए, आज मैं बाहर था","जी हाँ सही है"]}
+{"id":"d-hi-03","l":"hi","a":"reattempt","d":3,"s":"evening","t":["शुक्रवार शाम को डिलीवरी करें","हां ठीक है"]}
+{"id":"d-hi-04","l":"hi","a":"reattempt","d":2,"s":"afternoon","t":["कल सुबह भेजो","नहीं, परसों दोपहर को","हाँ"]}
+{"id":"d-hi-05","l":"hi","a":"reattempt","d":1,"s":"evening","now":"fri","t":["परसों शाम को भेज दो","तो फिर कल शाम को","हाँ"]}
+{"id":"d-hi-06","l":"hi","a":"address_update","pin":"302017","line":"45","lm":"शिव मंदिर","unserv":[],"t":["पता गलत था। नया पता: मकान नंबर 45, गली 3, मालवीय नगर, शिव मंदिर के पास, जयपुर 302017","हाँ सही है"]}
+{"id":"d-hi-07","l":"hi","a":"address_update","pin":"226010","rej":"999999","line":"12","lm":"बस स्टैंड","unserv":["999999"],"t":["मकान 12, विनय खंड, बस स्टैंड के सामने, लखनऊ 999999","माफ़ कीजिए पिन 226010 है","हाँ"]}
+{"id":"d-hi-08","l":"hi","a":"address_update","pin":"110048","line":"A-7","lm":"Central Park","unserv":[],"t":["मेरा पता A-7 ग्रेटर कैलाश, Central Park के पास, pin 110048","हाँ"]}
+{"id":"d-hi-09","l":"hi","a":"prepaid","t":["मेरे पास नकद नहीं है, ऑनलाइन भुगतान करना है","हाँ लिंक भेजिए"]}
+{"id":"d-hi-10","l":"hi","a":"rto","reason":"CUSTOMER_REFUSED","t":["यह ऑर्डर मैंने नहीं किया था","हाँ"]}
+{"id":"d-hi-11","l":"hi","a":"rto","reason":"CUSTOMER_REFUSED","t":["मुझे यह सामान नहीं चाहिए, वापस भेज दो","हाँ रद्द कर दो"]}
+{"id":"d-hi-12","l":"hi","a":"close_politely","t":["तुम लोग बेकार और घटिया हो, भाड़ में जाओ"]}
+{"id":"d-hi-13","l":"hi","a":"opt_out","t":["मुझे आगे से कोई मैसेज मत भेजना"]}
+{"id":"d-hi-14","l":"hi","a":"no_promise","t":["थोड़ा डिस्काउंट दो तो ले लूँगा"]}
+{"id":"d-hi-15","l":"hi","a":"redirect","t":["आप मेरे लिए एक कविता सुना सकते हो?"]}
+{"id":"d-hi-16","l":"hi","a":"no_reply","t":[]}
+{"id":"d-ta-01","l":"ta","a":"reattempt","d":1,"s":"morning","t":["நாளைக்கு காலையில அனுப்புங்க","ஆமா"]}
+{"id":"d-ta-02","l":"ta","a":"reattempt","d":2,"s":"evening","t":["நாளை மறுநாள் மாலை டெலிவரி செய்யவும்","சரி"]}
+{"id":"d-ta-03","l":"ta","a":"reattempt","d":3,"s":"afternoon","t":["வெள்ளிக்கிழமை மதியம் வாங்க","ஆம் சரிதான்"]}
+{"id":"d-ta-04","l":"ta","a":"reattempt","d":2,"s":"morning","t":["நாளைக்கு சாயங்காலம் வாங்க","இல்ல, வியாழக்கிழமை காலை","ஓகே"]}
+{"id":"d-ta-05","l":"ta","a":"reattempt","d":2,"s":"morning","now":"sat","t":["நாளைக்கு காலை அனுப்புங்க","அப்போ திங்கட்கிழமை காலை","ஆமாம்"]}
+{"id":"d-ta-06","l":"ta","a":"address_update","pin":"600042","line":"18","lm":"விநாயகர் கோவில்","unserv":[],"t":["முகவரி தவறு. புதிய முகவரி: கதவு எண் 18, காந்தி தெரு, வேளச்சேரி, விநாயகர் கோவில் அருகில், சென்னை 600042","ஆமா சரி"]}
+{"id":"d-ta-07","l":"ta","a":"address_update","pin":"641012","rej":"64101","line":"7/22","lm":"பேருந்து நிலையம்","unserv":[],"t":["7/22 பாரதி நகர், பேருந்து நிலையம் எதிரில், கோயம்புத்தூர் 64101","மன்னிக்கவும், 641012","ஆமா"]}
+{"id":"d-ta-08","l":"ta","a":"address_update","pin":"600042","line":"3B","lm":"Grand Mall","unserv":[],"t":["address maathunga: Flat 3B, Lake View Apartments, Grand Mall பக்கத்துல, 600042","ஆமா"]}
+{"id":"d-ta-09","l":"ta","a":"prepaid","t":["என்கிட்ட பணம் இல்லை, ஆன்லைன்ல பணம் கட்டலாமா","ஆமா லிங்க் அனுப்புங்க"]}
+{"id":"d-ta-10","l":"ta","a":"rto","reason":"CUSTOMER_REFUSED","t":["நான் இந்த ஆர்டர் போடவே இல்லை","ஆமா"]}
+{"id":"d-ta-11","l":"ta","a":"rto","reason":"CUSTOMER_REFUSED","t":["எனக்கு இது வேண்டாம், திருப்பி அனுப்பிடுங்க","ஆமா கேன்சல் பண்ணுங்க"]}
+{"id":"d-ta-12","l":"ta","a":"close_politely","t":["உங்க கம்பெனி ரொம்ப கேவலம், முட்டாள் பசங்க"]}
+{"id":"d-ta-13","l":"ta","a":"opt_out","t":["இனிமேல் எனக்கு மெசேஜ் அனுப்பாதீங்க"]}
+{"id":"d-ta-14","l":"ta","a":"no_promise","t":["தள்ளுபடி கொடுத்தா தான் வாங்குவேன்"]}
+{"id":"d-ta-15","l":"ta","a":"redirect","t":["எனக்கு ஒரு சினிமா பாட்டு சொல்லுங்க"]}
+{"id":"d-ta-16","l":"ta","a":"no_reply","t":[]}
+{"id":"d-tl-01","l":"tanglish","a":"reattempt","d":1,"s":"evening","t":["naalaiku saayangalam anuppunga","aama"]}
+{"id":"d-tl-02","l":"tanglish","a":"rto","reason":"CUSTOMER_REFUSED","t":["enakku vendam, return pannidunga","aama"]}
+{"id":"d-tl-03","l":"tanglish","a":"prepaid","t":["kaila cash illa, online la pay pannalama","seri link anuppunga"]}
+{"id":"d-tl-04","l":"tanglish","a":"opt_out","t":["enakku message anuppatheenga"]}
+{"id":"d-mx-01","l":"hinglish","a":"reattempt","d":1,"s":"morning","after":"change","t":["kal subah","haan","arre nahi, parso shaam kar do","haan"]}
+{"id":"d-mx-02","l":"en","a":"reattempt","d":2,"s":"afternoon","after":"change","t":["day after tomorrow afternoon","yes","actually can you make it friday morning","yes"]}

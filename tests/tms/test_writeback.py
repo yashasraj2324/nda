@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.contracts import Action, OutboxStatus, Slot, WriteIntent, idempotency_key
-from app.writeback.service import entry_id_for
+from app.writeback.service import LEASE_S, TIMEOUT_SETTLE_S, entry_id_for
 from tests.tms.conftest import World
 from tests.tms.fake_tms import Crash, FakeTms
 
@@ -41,7 +41,7 @@ def test_lost_response_then_restart_gives_one_reattempt(world):
 
     world.boot()
     assert world.submit().status is OutboxStatus.UNKNOWN  # lease still held: nothing sent
-    world.clock.sleep(61)
+    world.clock.sleep(LEASE_S + 1)
     [done] = world.drain()
     assert done.status is OutboxStatus.CONFIRMED
     assert world.submit().status is OutboxStatus.CONFIRMED
@@ -200,3 +200,32 @@ def test_opt_out_waits_for_an_unsettled_write(world):
     world.clock.sleep(600)
     world.drain()
     assert world.fake.scheduled() == 1 and world.fake.shipments["AWB00000"]["opted_out"]
+
+
+def test_an_expired_lease_does_not_resend_while_the_post_is_running(world):
+    world.fake.cache = type("NoCache", (dict,), {"__setitem__": lambda *_: None})()
+    handle, during = world.fake.handle, []
+
+    def slow(request):
+        if request.method == "POST" and not during:
+            during.append("running")
+            world.clock.sleep(LEASE_S * 5)  # far past the lease, the POST still open
+            during.append(world.drain())
+            during.append(world.submit().status)
+        return handle(request)
+
+    world.fake.handle = slow
+    world.boot()
+    assert world.submit().status is OutboxStatus.CONFIRMED
+    assert during == ["running", [], OutboxStatus.UNKNOWN]
+    assert world.fake.scheduled() == 1 and len(world.fake.posts) == 1
+    # The caller told "unknown" still hears the outcome, once.
+    assert [e.status for e in world.drain()] == [OutboxStatus.CONFIRMED]
+    assert world.drain() == []
+
+
+def test_a_timed_out_write_is_not_retried_at_once(world):
+    world.fake.faults["reattempt"] = ["drop_after"]
+    start = world.clock.now()
+    assert world.submit().status is OutboxStatus.CONFIRMED
+    assert (world.clock.now() - start).total_seconds() >= TIMEOUT_SETTLE_S

@@ -163,3 +163,32 @@ Who records timeline events: ingest (`NDR_RECEIVED`), channel (messages), writeb
 2. `NVIDIA_API_KEY`, then measure model choice, latency and cost.
 3. Confirm the Vercel plan. On Hobby, without an external scheduler, polling, reminders and retries effectively stop.
 4. Webhook payload: record field names on first delivery.
+
+## 9. Telegram channel (additive; web chat unchanged)
+
+Signatures: `contracts.py` (`TelegramRepo`, `TelegramSender`, `AgentService.connect_telegram`, `create_telegram_link`).
+
+```
+console: create_telegram_link -> t.me/<bot>?start=<token> (operator passes it on)
+POST /api/telegram/webhook -> claim_update -> "/start t": connect_telegram
+                                           -> text: conversation_for(chat) -> handle_message
+any outbound -> ChannelAdapter (opt-out, guard, store, timeline) -> TelegramSender if channel is telegram
+```
+
+| Owner | Work |
+|---|---|
+| platform | `Store.telegram` in `db.py`: `telegram_links(token_hash PK, conversation_id, expires_at, used_at)`, `telegram_chats(chat_id PK, conversation_id UNIQUE)`, `telegram_updates(update_id PK, at)`. Settings `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_WEBHOOK_SECRET`; any unset means the feature is off (no route, no sender, no console button). `main.py` builds `HttpTelegramSender(token)`, passes it as `WebChannel(store, guard, clock, telegram=sender)` (default `None`), includes `app.channels.telegram.router`, and registers the webhook at `PUBLIC_BASE_URL` with the secret |
+| conversation | `app/channels/telegram.py`: `HttpTelegramSender(token)` with `deliver` and `set_webhook(url, secret) -> bool`, and `router`. Delivery in `WebChannel.send`. `Agent.connect_telegram` |
+| console | Button calling `create_telegram_link(container.store, conv, bot_username=..., now=clock.now())`; handle `LinkUnavailable`; show `url.get_secret_value()` once |
+
+Webhook rules:
+- Compare the `X-Telegram-Bot-Api-Secret-Token` header with the secret in constant time; 403 otherwise.
+- Private chats and text messages only; ignore the rest (a group would expose the shipment to others). Reply 200 to anything ignored or duplicate.
+- Text goes to `handle_message(conversation_id, text, client_msg_id=f"tg-{update_id}")`. The claim makes processing at-most-once; if a turn fails, log the error type only and still reply 200.
+- Unbound chat, or a bad link from an unbound chat: one fixed reviewed line naming no shipment, sent directly (there is no conversation to send it through). A bound chat gets nothing outside the `ChannelAdapter`, so opted-out stays silent.
+- Never log chat ids, tokens, message text or Telegram URLs. `main.py` already keeps `httpx` at WARNING.
+
+A STOP from a chat with no current binding is still honoured through `stale_conversation_for`. For local use without a public URL, `python -m app.channels.telegram` polls for updates (`TELEGRAM_POLLING`).
+
+Limits: whoever opens the link first gets that conversation (single use, 24 h). A chat that redeems a new link loses the old conversation; that one stays `telegram`, so its messages are stored and shown on the web chat but delivered nowhere until a new link is redeemed. Ingest re-sends a missing opening only for `web` conversations. Delivery is not retried. Telegram API behaviour is **unverified** here (no bot token used).
+

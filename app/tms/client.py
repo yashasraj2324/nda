@@ -15,6 +15,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
+from json import loads
 from typing import Any, Callable, Iterator
 from urllib.parse import quote
 
@@ -38,7 +39,8 @@ from app.contracts import (
 
 log = logging.getLogger("app.tms")
 
-ATTEMPT_TIMEOUT_S = 8.0  # observed latency is 0.1 to 2.2 s
+ATTEMPT_TIMEOUT_S = 8.0  # per connect/read/write; observed latency is 0.1 to 2.2 s
+ATTEMPT_TOTAL_S = 20.0  # a trickled response cannot keep one attempt open past this
 DEFAULT_BUDGET_S = 60.0  # when the caller gives no deadline
 MAX_READ_ATTEMPTS = 6
 BACKOFF_BASE_S = 0.5
@@ -109,12 +111,18 @@ class HttpTmsClient:
         remaining = deadline.remaining_s(self._clock.now())
         if remaining < MIN_CALL_S:
             raise NotApplied("DEADLINE")
+        give_up_at = time.monotonic() + ATTEMPT_TOTAL_S  # real time, not the clock
         try:
-            response = self._http.request(
-                method, path, params=params, json=json,
-                headers={"Authorization": f"Bearer {self._key.get_secret_value()}",
-                         **(headers or {})},
-                timeout=min(ATTEMPT_TIMEOUT_S, remaining))
+            with self._http.stream(
+                    method, path, params=params, json=json,
+                    headers={"Authorization": f"Bearer {self._key.get_secret_value()}",
+                             **(headers or {})},
+                    timeout=min(ATTEMPT_TIMEOUT_S, remaining)) as response:
+                content = bytearray()
+                for chunk in response.iter_bytes():
+                    content += chunk
+                    if time.monotonic() > give_up_at:
+                        raise Unavailable("TIMEOUT")
         except httpx.TimeoutException:
             raise Unavailable("TIMEOUT") from None
         except httpx.HTTPError:
@@ -128,7 +136,7 @@ class HttpTmsClient:
         if 400 <= status < 500 and status != 408:
             code, message = "HTTP_ERROR", ""
             try:
-                error = response.json()["error"]
+                error = loads(bytes(content))["error"]
                 code, message = str(error["code"]), str(error.get("message", ""))
             except (ValueError, KeyError, TypeError):
                 pass
@@ -136,7 +144,7 @@ class HttpTmsClient:
         if not 200 <= status < 300:
             raise Unavailable(f"HTTP_{status}")
         try:
-            return response.json()
+            return loads(bytes(content))
         except ValueError:
             raise Unavailable("BAD_RESPONSE") from None
 

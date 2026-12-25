@@ -302,6 +302,13 @@ _T: dict[str, tuple[str, str, str, str, str]] = {
         "क्या आप चाहते हैं कि हम संदेश भेजना बंद करें? हाँ तो STOP लिखें। नहीं तो डिलीवरी का दिन और समय बताएँ।",
         "நாங்கள் செய்தி அனுப்புவதை நிறுத்த வேண்டுமா? ஆம் என்றால் STOP என்று அனுப்புங்கள். இல்லையெனில் டெலிவரி நாள், நேரம் சொல்லுங்கள்.",
         "Naanga message anupuradha niruthanuma? Aama-na STOP-nu anupunga. Illana delivery naal, neram sollunga."),
+    # Sent to a Telegram chat that is linked to nothing: names no shipment.
+    "telegram_unlinked": (
+        "Hello. This chat is not linked to a delivery. Please open the latest delivery chat link sent to you, or contact the seller's support team.",
+        "Namaste. Yeh chat kisi delivery se judi nahi hai. Kripya aapko bheja gaya sabse naya chat link kholein, ya seller ki support team se sampark karein.",
+        "नमस्ते। यह चैट किसी डिलीवरी से जुड़ी नहीं है। कृपया आपको भेजा गया सबसे नया चैट लिंक खोलें, या विक्रेता की सहायता टीम से संपर्क करें।",
+        "வணக்கம். இந்த சாட் எந்த டெலிவரியுடனும் இணைக்கப்படவில்லை. உங்களுக்கு அனுப்பப்பட்ட சமீபத்திய சாட் லிங்கைத் திறக்கவும், அல்லது விற்பனையாளரின் உதவிக் குழுவைத் தொடர்பு கொள்ளவும்.",
+        "Vanakkam. Indha chat endha delivery-oda-um link aagala. Ungalukku anuppuna pudhu chat link-a open pannunga, illa seller support team-a contact pannunga."),
     "reminder": (
         "A reminder about your {brand} order: we are waiting for your reply to arrange the delivery.",
         "Aapke {brand} order ke liye yaad dilana: delivery arrange karne ke liye aapke jawab ka intezaar hai.",

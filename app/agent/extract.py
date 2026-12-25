@@ -34,7 +34,7 @@ _LANDMARK_AFTER = rx(  # "X ke paas"
     r"\s*(?:ke (?:paas|pass|pas|samne|saamne|peeche|piche|bagal|nazdeek)|"
     r"के (?:पास|सामने|पीछे|बगल में|नजदीक)|"
     r"(?:க்கு )?(?:அருகில்|அருகே|பக்கத்தில்|எதிரில்|பின்புறம்|பின்னால்)|"
-    r"(?:ku )?(?:pakk?ath?(?:il|ula|la)|arugil|edh?irla|kitta)|land ?mark)" + END)
+    r"(?:ku )?(?:pakk?ath?(?:il|ula|la)|arugil|edh?irla|kitta)|(?:க்கு )?(?:பக்கத்துல|பக்கத்தில|எதிர்ல|பின்னாடி|கிட்ட)|land ?mark)" + END)
 
 _META = rx(  # talk about the address, not part of it
     r"(?:address|पता|एड्रेस|முகவரி|அட்ரஸ|pata)(?![A-Za-z]).*?(?:wrong|incorrect|galat|गलत|தவறு|thappu|change|update|badal|बदल|மாற்ற)|"
@@ -47,6 +47,8 @@ _PREFIX = rx(
     r"(?:(?:my|the) )?(?:(?:full|new|correct|complete|updated) )?address(?: is)?\b|"
     r"(?:(?:मेरा|सही|नया|पूरा) )?पता(?: है)?(?= |:)|(?:புதிய |சரியான )?முகவரி(?= |:)|deliver (?:it )?(?:to|at)\b|"
     r"(?:new|naya|sahi) (?:address|pata)(?: hai)?\b|(?:my |the )?land ?mark(?= is))\s*[:\-]?\s*")
+_CHANGE_TO = rx(  # "please change the address to X": X is the address
+    r"^(?:(?:please|pls|kindly|can you|could you) )*(?:change|update)(?: (?:my|the))?(?: delivery)? address (?:to|as)(?![A-Za-z])\s*")
 _CHATTER = rx(r"deliver|send|bhej|भेज|அனுப்ப|please|sorry|thank|माफ|மன்னி|call|come|aa ?jao|आ ?जा|வாருங்கள்|"
               r"^(?:it is|it's|hai|है)$")
 _SEPARATORS = re.compile(r"[,;\n:!?]+|\.(?=\s|$)(?<!\bNo\.)(?<!\bno\.)(?<!\bH\.)(?<!\bopp\.)(?<!\bSt\.)")
@@ -96,6 +98,9 @@ def extract(text: str) -> Parts:
         chunk = _tidy(chunk)
         if not chunk:
             continue
+        chunk = _tidy(_CHANGE_TO.sub("", chunk))
+        if not chunk:
+            continue
         if _META.search(chunk):
             rest.append(chunk)
             continue
@@ -137,7 +142,13 @@ def extract(text: str) -> Parts:
 
     named = sum(addressish(c) for c in line)
     numbered = any(re.search(r"\d", c) for c in line)
-    if named and (parts.landmark or parts.pincode or parts.bad_pincode or named >= 2
+    # a street with no locality word, given with the rest of an address
+    unnamed = bool(line) and bool(parts.pincode or parts.bad_pincode or parts.landmark) and (
+        bool(parts.pincode and parts.landmark)
+        or any(re.search(r"\d", c) and len(words(c)) >= 3 for c in line))
+    if unnamed:
+        parts.line1 = ", ".join(line)[:250]
+    elif named and (parts.landmark or parts.pincode or parts.bad_pincode or named >= 2
                   or (numbered and (len(line) >= 2 or len(words(line[0])) >= 3))):
         parts.line1 = ", ".join(line)[:250]
     else:

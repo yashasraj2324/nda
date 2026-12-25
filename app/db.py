@@ -15,9 +15,10 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from cryptography.fernet import Fernet, InvalidToken
 from pydantic import BaseModel, SecretStr
@@ -85,7 +86,22 @@ SCHEMA: tuple[str, ...] = (
         tenant_id TEXT PRIMARY KEY, calls TEXT NOT NULL, blocked_until TEXT,
         version INTEGER NOT NULL)""",
     "CREATE TABLE IF NOT EXISTS cursors (name TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    # Telegram: link tokens only as hashes. BIGINT: chat and update ids exceed 32 bits.
+    """CREATE TABLE IF NOT EXISTS telegram_links (
+        token_hash TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, expires_at TEXT NOT NULL,
+        used_at TEXT)""",
+    "CREATE INDEX IF NOT EXISTS telegram_links_conversation ON telegram_links (conversation_id)",
+    """CREATE TABLE IF NOT EXISTS telegram_chats (
+        chat_id BIGINT PRIMARY KEY, conversation_id TEXT NOT NULL UNIQUE)""",
+    "CREATE TABLE IF NOT EXISTS telegram_updates (update_id BIGINT PRIMARY KEY, at TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS telegram_updates_at ON telegram_updates (at)",
+    # The conversation a chat last lost to another chat. Never used to send.
+    """CREATE TABLE IF NOT EXISTS telegram_stale (
+        chat_id BIGINT PRIMARY KEY, conversation_id TEXT NOT NULL)""",
 )
+
+# Telegram retries an update for about a day: older claims are no longer needed.
+TELEGRAM_UPDATES_KEPT = timedelta(days=7)
 
 
 # -- encoding -----------------------------------------------------------------
@@ -135,7 +151,8 @@ def _seq() -> str:
 
 # -- connection ---------------------------------------------------------------
 class _Db:
-    """One connection per process, guarded by a lock. Every statement commits."""
+    """One connection per process, guarded by a lock. Every statement commits,
+    except inside `transaction()`."""
 
     PING_AFTER_S = 30.0
 
@@ -147,6 +164,7 @@ class _Db:
         self._lock = threading.RLock()
         self._conn: Any = None
         self._last_used = 0.0
+        self._in_transaction = False
         with self._lock:
             self._connect()
 
@@ -193,11 +211,32 @@ class _Db:
         if self.is_postgres:
             sql = sql.replace("?", "%s")
         with self._lock:
-            self._ensure_alive()
+            if not self._in_transaction:  # never reconnect half way through one
+                self._ensure_alive()
             cursor = self._conn.execute(sql, params or None if self.is_postgres else params)
             rows = [dict(r) for r in cursor.fetchall()] if cursor.description else []
             self._last_used = time.monotonic()
             return rows
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """All statements inside commit together or not at all. Not nestable."""
+        with self._lock:
+            self._ensure_alive()
+            # IMMEDIATE: take SQLite's write lock up front, also against other processes.
+            self._conn.execute("BEGIN" if self.is_postgres else "BEGIN IMMEDIATE")
+            self._in_transaction = True
+            try:
+                yield
+                self._conn.execute("COMMIT")
+            except BaseException:
+                try:
+                    self._conn.execute("ROLLBACK")
+                except Exception:
+                    pass  # keep the original error
+                raise
+            finally:
+                self._in_transaction = False
 
     def one(self, sql: str, params: tuple = ()) -> dict[str, Any] | None:
         rows = self.all(sql, params)
@@ -521,6 +560,66 @@ class _Cursors:
                         "ON CONFLICT (name) DO UPDATE SET value = excluded.value")
 
 
+class _Telegram:
+    def __init__(self, db: _Db) -> None:
+        self._db = db
+
+    def add_link(self, token_hash: str, conversation_id: str, *,
+                 expires_at: datetime, now: datetime) -> None:
+        with self._db.transaction():
+            self._db.all("DELETE FROM telegram_links WHERE conversation_id = ? AND used_at IS NULL",
+                         (conversation_id,))
+            self._db.insert("telegram_links", {"token_hash": token_hash,
+                                               "conversation_id": conversation_id,
+                                               "expires_at": _ts(expires_at)}, "")
+
+    def redeem(self, token_hash: str, chat_id: int, *, now: datetime) -> str | None:
+        with self._db.transaction():
+            link = self._db.one(
+                "UPDATE telegram_links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL "
+                "AND expires_at > ? RETURNING conversation_id", (_ts(now), token_hash, _ts(now)))
+            if link is None:
+                return None
+            conversation_id = link["conversation_id"]
+            old = self.chat_for(conversation_id)
+            if old is not None and old != chat_id:
+                self._db.insert(
+                    "telegram_stale", {"chat_id": old, "conversation_id": conversation_id},
+                    "ON CONFLICT (chat_id) DO UPDATE SET conversation_id = excluded.conversation_id")
+            self._db.all("DELETE FROM telegram_chats WHERE chat_id = ? OR conversation_id = ?",
+                         (chat_id, conversation_id))
+            self._db.insert("telegram_chats",
+                            {"chat_id": chat_id, "conversation_id": conversation_id}, "")
+            return conversation_id
+
+    def conversation_for(self, chat_id: int) -> str | None:
+        row = self._db.one(
+            "SELECT conversation_id FROM telegram_chats WHERE chat_id = ?", (chat_id,))
+        return row["conversation_id"] if row else None
+
+    def chat_for(self, conversation_id: str) -> int | None:
+        row = self._db.one(
+            "SELECT chat_id FROM telegram_chats WHERE conversation_id = ?", (conversation_id,))
+        return int(row["chat_id"]) if row else None
+
+    def stale_conversation_for(self, chat_id: int) -> str | None:
+        """For a chat with no current binding: the conversation a newer link took
+        from it. For incoming messages only; `chat_for` never returns that chat."""
+        row = self._db.one(
+            "SELECT conversation_id FROM telegram_stale WHERE chat_id = ? AND NOT EXISTS "
+            "(SELECT 1 FROM telegram_chats WHERE telegram_chats.chat_id = telegram_stale.chat_id)",
+            (chat_id,))
+        return row["conversation_id"] if row else None
+
+    def claim_update(self, update_id: int, *, now: datetime) -> bool:
+        claimed = self._db.insert("telegram_updates",
+                                  {"update_id": update_id, "at": _ts(now)}) is not None
+        if claimed:
+            self._db.all("DELETE FROM telegram_updates WHERE at < ?",
+                         (_ts(now - TELEGRAM_UPDATES_KEPT),))
+        return claimed
+
+
 # -- store --------------------------------------------------------------------
 class SqlStore:
     def __init__(self, db: _Db, secret_key: str) -> None:
@@ -536,6 +635,7 @@ class SqlStore:
         self.locks = _Locks(db)
         self.rate = _RateLimit(db)
         self.cursors = _Cursors(db)
+        self.telegram = _Telegram(db)
 
     def ping(self) -> None:
         self._db.all("SELECT 1 AS ok")

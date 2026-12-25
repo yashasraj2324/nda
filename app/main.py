@@ -41,6 +41,11 @@ log = logging.getLogger("app")
 # A backstop only: the safety redactor (app/safety/redact.py) runs after these.
 # Callers must still not log names, addresses or message text.
 _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # Telegram bot token, in a request URL or bare. The redactor may already have
+    # turned the digits before the colon into a placeholder.
+    (re.compile(r"(api\.telegram\.org/(?:file/)?bot)[^/\s\"']+"), r"\1<SECRET>"),
+    (re.compile(r"(?:<(?:PHONE|PINCODE|NUMBER)>|(?<!\d)\d{6,12}):[A-Za-z0-9_<>-]{30,}"), "<SECRET>"),
+    (re.compile(r"(t\.me/[^\s?\"']+\?start=)[A-Za-z0-9_<>-]+"), r"\1<SECRET>"),
     (re.compile(r"(?i)(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 <SECRET>"),
     (re.compile(r"nvapi-[A-Za-z0-9_-]+"), "<SECRET>"),
     (re.compile(r"(/api/tms/webhook/)[^\s?\"']+"), r"\1<SECRET>"),
@@ -106,7 +111,59 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(line, ensure_ascii=False, default=str)
 
 
+_known_secrets: set[str] = set()
+
+
+def _mask_secrets(text: str) -> str:
+    for secret in sorted(_known_secrets, key=len, reverse=True):
+        text = text.replace(secret, "<SECRET>")
+    for pattern, replacement in _PATTERNS[:3]:  # the Telegram ones
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def _mask_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return _mask_secrets(value)
+    if isinstance(value, dict):
+        return {_mask_value(k): _mask_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_mask_value(v) for v in value]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return _mask_secrets(str(value))
+
+
+def _mask_secrets_first() -> None:
+    """Mask secrets in what is passed to the logger, before the PII redactor runs:
+    it would mask the digits inside a token and leave the rest unrecognisable.
+    Only the inputs are changed, so the wrapping order does not matter."""
+    original = logging.Logger.makeRecord
+    if getattr(original, "_masks_secrets", False):
+        return
+
+    def make_record(self: logging.Logger, name: str, level: int, fn: str, lno: int, msg: Any,
+                    args: Any, exc_info: Any, func: Any = None, extra: Any = None,
+                    sinfo: Any = None) -> logging.LogRecord:
+        try:
+            message = logging.LogRecord(name, level, fn, lno, msg, args, None).getMessage()
+            masked = _mask_secrets(message)
+            if masked != message:
+                msg, args = masked, ()
+            extra = None if extra is None else {k: _mask_value(v) for k, v in extra.items()}
+        except Exception:
+            msg, args, extra = "<unformattable log message>", (), None
+        return original(self, name, level, fn, lno, msg, args, exc_info, func, extra, sinfo)
+
+    make_record._masks_secrets = True  # type: ignore[attr-defined]
+    # So that install_log_redaction does not wrap the redactor a second time.
+    make_record._redacting = getattr(original, "_redacting", False)  # type: ignore[attr-defined]
+    logging.Logger.makeRecord = make_record  # type: ignore[method-assign]
+
+
 def setup_logging(settings: Settings, redactor: Any = None) -> JsonFormatter:
+    _known_secrets.update(s for s in settings.secrets())
+    _mask_secrets_first()
     redact = (lambda t: redactor.redact(t, KnownPII()).text) if redactor else None
     formatter = JsonFormatter(settings.secrets(), redact)
     handler = logging.StreamHandler(sys.stdout)
@@ -124,6 +181,9 @@ def setup_logging(settings: Settings, redactor: Any = None) -> JsonFormatter:
 
 
 # -- wiring -------------------------------------------------------------------
+TELEGRAM_WEBHOOK_PATH = "/api/telegram/webhook"
+
+
 class SystemClock:
     def now(self) -> datetime:
         return datetime.now(timezone.utc)
@@ -177,6 +237,7 @@ class Container:
     guard: Any
     default_tenant_id: str | None
     missing: list[str]
+    telegram: Any = None  # contracts.TelegramSender, or None when the bot is off
 
     def deadline(self, seconds: float | None = None) -> Deadline:
         seconds = self.settings.request_deadline_s if seconds is None else seconds
@@ -229,7 +290,18 @@ def build_container(settings: Settings, clock: Any = None) -> Container:
     tms = part("tms", "app.tms.client", "HttpTmsClientFactory",
                (settings.tms_base_url, store, clock))
     writeback = part("writeback", "app.writeback.service", "OutboxWriteback", (store, tms, clock))
-    channel = part("channel", "app.channels.web", "WebChannel", (store, guard, clock))
+    telegram = None
+    if settings.telegram_enabled:
+        sender_class = load_optional("app.channels.telegram", "HttpTelegramSender")
+        if sender_class is None:
+            missing.append("telegram")
+        else:
+            telegram = sender_class(settings.telegram_bot_token.get_secret_value())
+    channel_class = load_optional("app.channels.web", "WebChannel")
+    if channel_class is not None and telegram is not None:
+        channel: Any = channel_class(store, guard, clock, telegram=telegram)
+    else:
+        channel = part("channel", "app.channels.web", "WebChannel", (store, guard, clock))
     agent = part("agent", "app.agent.service", "Agent",
                  (store, tms, writeback, channel, redactor, llm, clock))
     factory = load_optional("app.ingest.service", "NdrIngest")
@@ -243,12 +315,14 @@ def build_container(settings: Settings, clock: Any = None) -> Container:
                          if settings.tms_api_key else None)
     return Container(settings=settings, clock=clock, store=store, tms=tms, writeback=writeback,
                      agent=agent, channel=channel, ingest=ingest, redactor=redactor, llm=llm,
-                     guard=guard, default_tenant_id=default_tenant_id, missing=missing)
+                     guard=guard, default_tenant_id=default_tenant_id, missing=missing,
+                     telegram=telegram)
 
 
 ROUTERS: tuple[tuple[str, str], ...] = (
     ("ingest_router", "app.ingest.router"),  # /api/internal/tick, /api/tms/webhook/...
     ("chat_router", "app.channels.web"),  # /chat/...
+    ("telegram_router", "app.channels.telegram"),  # /api/telegram/..., only when configured
     ("eval_router", "app.eval_hooks"),  # /api/eval/..., only with ENABLE_EVAL_HOOKS=1
     ("console_router", "app.console.router"),  # /console/...
 )
@@ -307,6 +381,25 @@ def storage_created_at(container: Container) -> str:
     return stored
 
 
+# -- telegram webhook ---------------------------------------------------------
+def register_telegram_webhook(container: Container) -> None:
+    """Deployed only: a local run must not repoint the bot. Never raises."""
+    settings = container.settings
+    if not (settings.deployed and settings.public_base_url and container.telegram):
+        return
+    url = settings.public_base_url.rstrip("/") + TELEGRAM_WEBHOOK_PATH
+    try:
+        registered = container.telegram.set_webhook(
+            url, settings.telegram_webhook_secret.get_secret_value())
+    except Exception as exc:  # the exception text holds the bot token
+        log.error("telegram webhook not registered", extra={"error_type": type(exc).__name__})
+        return
+    if registered:
+        log.info("telegram webhook registered")
+    else:
+        log.error("telegram webhook not registered")
+
+
 # -- console auth -------------------------------------------------------------
 def _is_console(path: str) -> bool:
     return path == "/console" or path.startswith("/console/")
@@ -347,6 +440,9 @@ def create_app(settings: Settings | None = None, clock: Any = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         ticker.start()
+        # In a thread: a slow Telegram must not delay the health check.
+        threading.Thread(target=register_telegram_webhook, args=(container,),
+                         name="telegram-webhook", daemon=True).start()
         try:
             yield
         finally:
@@ -411,6 +507,8 @@ def create_app(settings: Settings | None = None, clock: Any = None) -> FastAPI:
 
     for name, module in ROUTERS:
         if name == "eval_router" and not settings.enable_eval_hooks:
+            continue
+        if name == "telegram_router" and not settings.telegram_enabled:
             continue
         router = load_optional(module, "router")
         if router is None:

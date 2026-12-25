@@ -20,10 +20,11 @@ from app.agent import dates
 from app.channels.web import chat_path
 from app.console import data
 from app.contracts import (
-    IST, Action, AddressPayload, Conversation, Deadline, InvalidTransition, Language,
+    IST, Action, AddressPayload, Channel, Conversation, Deadline, InvalidTransition, Language,
+    LinkUnavailable,
     OutboxStatus, PaymentModePayload, ReasonCode, ReattemptPayload, RtoPayload, SendBlocked,
     Slot, State, TimelineEvent, TimelineKind, TmsError, TmsUnavailable, VersionConflict,
-    WriteIntent,
+    WriteIntent, create_telegram_link,
 )
 
 log = logging.getLogger("app.console")
@@ -38,6 +39,7 @@ NOTICES = {
     "taken": "You have the conversation. The agent will not reply or write.",
     "released": "Handed back. It is in the desk queue.",
     "sent": "Message sent.",
+    "undelivered": "Saved to the conversation but NOT delivered to Telegram.",
     "confirmed": "Confirmed by the TMS. A scheduled re-attempt is not a delivery.",
     "unconfirmed": "NOT confirmed by the TMS yet. It stays in the outbox and is retried with the "
                    "same key. Do not tell the customer it is done.",
@@ -77,12 +79,20 @@ def _deadline(container: Any) -> Deadline:
     return Deadline(at=container.clock.now() + timedelta(seconds=_OPERATOR_DEADLINE_S))
 
 
+def _telegram_bot(container: Any) -> str:
+    """The bot username, or "" when Telegram is off (any of its settings unset)."""
+    settings = container.settings
+    if not getattr(settings, "telegram_enabled", False):
+        return ""
+    return settings.telegram_bot_username.removeprefix("@")
+
+
 # -- list ---------------------------------------------------------------------
 @router.get("", response_class=HTMLResponse)
 @router.get("/", response_class=HTMLResponse)
 def conversation_list(request: Request, tenant: str = "", state: str = "", reason: str = "",
                       brand: str = "", language: str = "", attention: str = "",
-                      page: int = 1) -> Response:
+                      channel: str = "", page: int = 1) -> Response:
     store = _container(request).store
     tenant_id, tenants = _tenant(request, tenant)
     convs = data.all_conversations(store, tenant_id) if tenant_id else []
@@ -108,6 +118,8 @@ def conversation_list(request: Request, tenant: str = "", state: str = "", reaso
             return False
         if language and c.language.value != language:
             return False
+        if channel and c.channel.value != channel:
+            return False
         if attention == "any":
             return bool(flags[c.id])
         if attention == "opted_out":
@@ -117,7 +129,7 @@ def conversation_list(request: Request, tenant: str = "", state: str = "", reaso
     rows = [c for c in convs if keep(c)]
     page = max(1, min(page, (len(rows) - 1) // PAGE_SIZE + 1))
     filters = {"tenant": tenant_id or "", "state": state, "reason": reason, "brand": brand,
-               "language": language, "attention": attention}
+               "language": language, "channel": channel, "attention": attention}
     return _render(
         "list.html", tenant=tenant_id, tenants=tenants, filters=filters,
         rows=rows[(page - 1) * PAGE_SIZE:page * PAGE_SIZE], total=len(rows), page=page,
@@ -126,7 +138,8 @@ def conversation_list(request: Request, tenant: str = "", state: str = "", reaso
         waiting=len(store.ndrs.uncontacted(tenant_id, 1_000_000)) if tenant_id else 0,
         states=[s.value for s in State],
         reasons=sorted({r.value for r in ReasonCode} | {c.reason_code for c in convs}),
-        brands=sorted({c.brand for c in convs}), languages=[x.value for x in Language])
+        brands=sorted({c.brand for c in convs}), languages=[x.value for x in Language],
+        channels=[x.value for x in Channel])
 
 
 @router.get("/metrics", response_class=HTMLResponse)
@@ -151,7 +164,8 @@ def _is_opted_out(container: Any, conv: Conversation) -> bool:
 
 
 def _view(request: Request, conv: Conversation, *, status: int = 200, error: str = "",
-          notice: str = "", draft_text: str = "") -> Response:
+          notice: str = "", draft_text: str = "", telegram_url: str = "",
+          telegram_expires: Any = None) -> Response:
     container = _container(request)
     store = container.store
     conv = store.conversations.get(conv.id) or conv  # a failed action may have changed it
@@ -163,7 +177,10 @@ def _view(request: Request, conv: Conversation, *, status: int = 200, error: str
     slots = [(d, dates.open_slots(d, now)) for d in dates.open_days(now)]
     return _render(
         "conversation.html", status, conv=conv, ndr=ndr, tenant=conv.tenant_id,
-        chat_url=chat_path(conv.id),
+        chat_url=chat_path(conv.id), telegram_url=telegram_url,
+        telegram_expires=telegram_expires,
+        can_link_telegram=bool(_telegram_bot(container)) and conv.channel is not Channel.EVAL
+        and not opted_out,
         messages=store.conversations.messages(conv.id), timeline=timeline, writes=writes,
         flags=data.attention_for(conv, writes), attention_labels=data.ATTENTION,
         opted_out=opted_out, phone=data.mask_phone(ndr.customer.phone) if ndr else "",
@@ -261,7 +278,39 @@ def operator_message(request: Request, conversation_id: str, text: str = Form(""
         return failed
     if not result.messages:
         return refuse(409, "Not sent. The message was blocked.")
-    return _back(conv, "sent")
+    sent = [e for e in container.store.timeline.for_shipment(conv.tenant_id, conv.awb)
+            if e.kind is TimelineKind.MESSAGE_OUT and e.conversation_id == conv.id]
+    return _back(conv, "undelivered" if sent and sent[-1].data.get("delivered") is False
+                 else "sent")
+
+
+@router.post("/c/{conversation_id}/telegram-link")
+def telegram_link(request: Request, conversation_id: str) -> Response:
+    """Renders the link in this response only: it is never stored, redirected or logged."""
+    conv = _find(request, conversation_id)
+    if conv is None:
+        return _not_found()
+    container = _container(request)
+    bot = _telegram_bot(container)
+    if not bot:
+        return _view(request, conv, status=409, error="Telegram is not configured.")
+    try:
+        link = create_telegram_link(container.store, conv, bot_username=bot,
+                                    now=container.clock.now())
+    except LinkUnavailable:
+        return _view(request, conv, status=409, error="No Telegram link for this conversation: "
+                     "it is a test conversation, or the customer opted out or is unknown.")
+    except Exception as exc:  # type only: the text could hold the token
+        log.error("telegram link failed", extra={"awb": conv.awb,
+                                                 "error_type": type(exc).__name__})
+        return _view(request, conv, status=500, error="Could not create the link.")
+    now = container.clock.now()
+    container.store.timeline.append(TimelineEvent(
+        id=f"{int(now.timestamp() * 1_000_000):017d}-{uuid.uuid4().hex[:8]}",
+        tenant_id=conv.tenant_id, awb=conv.awb, ndr_id=conv.ndr_id, conversation_id=conv.id,
+        kind=TimelineKind.OPERATOR, data={"operation": "telegram_link"}, at=now))
+    return _view(request, conv, telegram_url=link.url.get_secret_value(),
+                 telegram_expires=link.expires_at)
 
 
 @router.post("/c/{conversation_id}/outcome")

@@ -150,3 +150,26 @@ def test_app_json_formatter(lines, monkeypatch, tmp_path):
 ])
 def test_unknown_words_keep_text_from_the_model(text):
     assert not DefaultRedactor().redact(text, KnownPII()).llm_allowed
+
+
+@pytest.mark.parametrize("text", [
+    "nine then eight then seven then six then five",
+    "five and six and zero and zero and three and eight",
+    "nine ok आठ ok ஏழு ok six ok five",
+    "नौ then दो then आठ then दो then सात",
+    "do then do then do then do then do then do",
+    "ஒன்பது அப்புறம் எட்டு அப்புறம் ஏழு அப்புறம் ஆறு",
+    "onbadhu appuram ettu appuram yezhu appuram aaru",
+    "give it to Mani",
+    "மணி",
+])
+def test_numbers_split_by_filler_and_word_names_stay_local(text):
+    assert not DefaultRedactor().redact(text, KnownPII()).llm_allowed
+
+
+@pytest.mark.parametrize("text", [
+    "kal 10 baje aana", "kal de do ek baar call kar do", "naalai 10 mani ku vaanga",
+    "one or two days later is fine",
+])
+def test_times_and_small_counts_still_go_to_llm(text):
+    assert DefaultRedactor().redact(text, KnownPII()).llm_allowed

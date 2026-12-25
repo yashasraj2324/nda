@@ -176,5 +176,6 @@ def test_no_log_record_carries_a_conversation_id(world, caplog):
         "llm classify failed", "pincode check failed", "send blocked", "write submit failed",
         "opt-out submit failed", "chat turn failed"}
     for record in caplog.records:
-        if record.name != "httpx":  # the test client logs its own URLs; main.py silences it
+        # the test client (httpx or httpx2) logs its own URLs; that is not the app
+        if not record.name.startswith(("httpx", "httpcore")):
             assert world.id not in str(vars(record)) + record.getMessage(), record.msg

@@ -14,10 +14,11 @@ credential for the chat page.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Iterator
 
 from app.agent import dates, extract, rules
@@ -30,12 +31,14 @@ from app.contracts import (
     Message, NdrEvent, OptOutPayload, Outcome, OutboundMessage, OutboxEntry, OutboxStatus,
     OutcomeKind, PaymentModePayload, ReasonCode, ReattemptPayload, Redactor, RtoPayload,
     SendBlocked, Sender, State, Store, TimelineEvent, TimelineKind, TmsClientFactory, TmsError,
-    TRANSITIONS, TmsUnavailable, TurnResult, WriteIntent, Writeback, WritebackResult, next_state,
+    TRANSITIONS, TmsUnavailable, TurnResult, VersionConflict, WriteIntent, Writeback, WritebackResult, next_state,
+    telegram_token_hash,
 )
 
 log = logging.getLogger("app.agent")
 
-_LOCK_TTL_S = 300
+_LOCK_TTL_S = 10  # a dead process frees its conversations this soon
+_LOCK_BEAT_S = 2.0
 _LLM_MIN_CONFIDENCE = 0.7
 _MAX_TEXT = 2000
 _RECOVER_AFTER = timedelta(minutes=5)  # a write or opt-out that may never have been queued
@@ -109,41 +112,228 @@ class Agent:
             turn = _Turn(self._load(conv.id))
             if turn.conv.state is not State.NEW:
                 return self._replay_opening(turn, ndr)
-            if self.store.opt_outs.is_opted_out(tenant_id, ndr.customer.phone):
-                self._move(turn, Event.OPT_OUT)
-                return turn.result()
-            shipment = client.get_shipment(ndr.awb, deadline=deadline)
-            if shipment.opted_out:
-                self._remember_opt_out(turn.conv, ndr)
-                self._move(turn, Event.OPT_OUT)
-            elif shipment.status == "RTO_CONFIRMED":
-                self._handoff(turn, HandoffReason.TMS_STATE_CONFLICT, "with_team")
-            elif self._open(turn, ndr):
-                turn.conv.contacted_at = self.clock.now()
-                turn.conv.due_at = self.clock.now() + self.reminder_after
-                self._move(turn, Event.OPEN)
+            self._first_contact(turn, ndr, deadline)
             return turn.result()
+
+    def connect_telegram(self, token: str, chat_id: int, *,
+                         deadline: Deadline) -> TurnResult | None:
+        """Redeem a "/start <token>" link, then say where things stand. None if
+        the token is unknown, used or expired."""
+        conversation_id = self.store.telegram.redeem(
+            telegram_token_hash(token), chat_id, now=self.clock.now())
+        if conversation_id is None:
+            return None
+        try:
+            return self._greet_telegram(conversation_id, deadline)
+        except ConversationBusy:  # linked all the same: `_load` reads the binding
+            conv = self._load(conversation_id)
+            return TurnResult(conversation_id=conv.id, state=conv.state, messages=[])
+
+    def _greet_telegram(self, conversation_id: str, deadline: Deadline) -> TurnResult:
+        with self._locked(conversation_id):
+            turn = _Turn(self._load(conversation_id))
+            turn.conv.channel = Channel.TELEGRAM
+            self._save(turn)
+            conv = turn.conv
+            ndr = self.store.ndrs.get(conv.tenant_id, conv.ndr_id)
+            if ndr is None or conv.state in (State.OPTED_OUT, State.HUMAN):
+                return turn.result()
+            if self.store.opt_outs.is_opted_out(conv.tenant_id, ndr.customer.phone):
+                self._move(turn, Event.OPT_OUT)
+            elif conv.state is State.NEW:
+                try:
+                    self._first_contact(turn, ndr, deadline)
+                except (TmsError, TmsUnavailable) as exc:  # opt-out unverified: send nothing
+                    log.warning("telegram opening not sent", extra={
+                        "awb": conv.awb, "error_type": type(exc).__name__})
+                    turn.conv.needs_ops = HandoffReason.TMS_UNKNOWN
+                    self._move(turn, Event.HANDOFF)
+            else:
+                self._where_things_stand(turn, ndr)
+            return turn.result()
+
+    def _first_contact(self, turn: _Turn, ndr: NdrEvent, deadline: Deadline) -> None:
+        """The opening, unless the TMS says there is nothing to open."""
+        shipment = self.tms.for_tenant(turn.conv.tenant_id).get_shipment(
+            ndr.awb, deadline=deadline)
+        if shipment.opted_out:
+            self._remember_opt_out(turn.conv, ndr)
+            self._move(turn, Event.OPT_OUT)
+        elif shipment.status == "RTO_CONFIRMED":
+            self._handoff(turn, HandoffReason.TMS_STATE_CONFLICT, "with_team")
+        elif self._open(turn, ndr):
+            turn.conv.contacted_at = self.clock.now()
+            turn.conv.due_at = self.clock.now() + self.reminder_after
+            self._move(turn, Event.OPEN)
+
+    def _where_things_stand(self, turn: _Turn, ndr: NdrEvent) -> None:
+        """One reviewed message for a conversation that moves to a new chat. It
+        never changes what a later "yes" would confirm without reading it back."""
+        conv, draft = turn.conv, turn.conv.draft
+        if conv.state is State.AWAITING_REPLY or self._was_silent(conv):
+            self._open(turn, ndr)
+        elif conv.state is State.AWAITING_CONFIRM and draft.action:
+            self._repeat_read_back(turn)
+        elif conv.state is State.COLLECTING:
+            self._repeat_question(turn)
+        elif conv.state in _IN_FLIGHT or (
+                conv.state is State.RESOLVED and conv.needs_ops is HandoffReason.TMS_UNKNOWN):
+            self._say(turn, "processing")
+        elif conv.state is State.RESOLVED:
+            booked = conv.outcome.reattempt if conv.outcome else None
+            if booked:
+                self._say(turn, "already_booked", day=booked.date, slot=booked.slot)
+            elif draft.action is Action.REATTEMPT and draft.date and draft.slot:
+                self._repeat_read_back(turn)
+            else:
+                self._say(turn, "already_done")
+        elif conv.state is State.CLOSED:
+            self._say(turn, "close_abuse",
+                      contact=self.ops_contact or support_text(conv.brand, self._lang(conv)))
+        else:  # HANDED_TO_OPS
+            self._say(turn, "with_team")
+
+    def _repeat_read_back(self, turn: _Turn) -> None:
+        conv, draft = turn.conv, turn.conv.draft
+        values: dict[str, Any] = {}
+        if draft.action is Action.REATTEMPT:
+            unfixed = (conv.reason_code == ReasonCode.ADDRESS_ISSUE
+                       and conv.state is not State.RESOLVED)
+            template_id = "confirm_same_address" if unfixed else "confirm"
+            values = {"day": draft.date, "slot": draft.slot}
+        elif draft.action is Action.ADDRESS:
+            template_id = "confirm_address"
+            values = {"line1": draft.line1, "landmark": draft.landmark, "pincode": draft.pincode}
+            if draft.date and draft.slot:
+                template_id = "confirm_address_slot"
+                values.update(day=draft.date, slot=draft.slot)
+        else:
+            template_id = "confirm_prepaid" if draft.action is Action.PAYMENT_MODE else "confirm_rto"
+        self._read_back(turn, draft, template_id, **values)
+
+    def _repeat_question(self, turn: _Turn) -> None:
+        conv, draft, now = turn.conv, turn.conv.draft, self.clock.now()
+        if draft.action is Action.ADDRESS or (
+                draft.action is None and conv.reason_code == ReasonCode.ADDRESS_ISSUE):
+            missing = [n for n in ("line1", "landmark", "pincode") if not getattr(draft, n)]
+            one = len(missing) == 1 or missing == ["landmark", "pincode"]
+            self._say(turn, f"ask_{missing[0]}" if one else "ask_address")
+        elif draft.date and not draft.slot and dates.open_slots(draft.date, now):
+            self._say(turn, "ask_slot", day=draft.date, slots=dates.open_slots(draft.date, now))
+        elif draft.slot and not draft.date and dates.open_days(now, draft.slot):
+            self._say(turn, "ask_day", slot=draft.slot, days=dates.open_days(now, draft.slot))
+        else:
+            self._say(turn, "ask")
 
     def handle_message(self, conversation_id: str, text: str, *, deadline: Deadline,
                        client_msg_id: str | None = None) -> TurnResult:
         text = text[:_MAX_TEXT]
+        # An opt-out is recorded before anything that can be busy or fail.
+        stop = self._is_stop(conversation_id, text)
+        if stop:
+            self._record_stop(conversation_id)
+        try:
+            return self._message_turn(conversation_id, text, deadline, client_msg_id)
+        except VersionConflict:
+            log.warning("conversation changed during a turn")
+            return self._after_conflict(conversation_id, deadline)
+        except ConversationBusy:
+            if not stop:
+                raise
+            conv = self._load(conversation_id)
+            if not self._store_inbound(conv, text, client_msg_id):
+                return TurnResult(conversation_id=conv.id, state=conv.state, messages=[])
+            return self._stop_unlocked(conv, deadline)
+
+    def _after_conflict(self, conversation_id: str, deadline: Deadline) -> TurnResult:
+        """Reply from what was saved: read back again, or say where things stand.
+        Never writes anything new (an owed opt-out excepted)."""
+        with self._locked(conversation_id):
+            turn = _Turn(self._load(conversation_id))
+            conv = turn.conv
+            ndr = self.store.ndrs.get(conv.tenant_id, conv.ndr_id)
+            if ndr is None:
+                return turn.result()
+            if self._owes_stop(conv):
+                self._opt_out(turn, ndr, deadline)
+            elif conv.state not in (State.OPTED_OUT, State.HUMAN):
+                self._where_things_stand(turn, ndr)
+            return turn.result()
+
+    def stop_from_replaced_chat(self, conversation_id: str, *, deadline: Deadline) -> None:
+        """STOP from a chat that a newer link replaced: it is still this customer."""
+        self._record_stop(conversation_id)
+        try:
+            with self._locked(conversation_id):
+                turn = _Turn(self._load(conversation_id))
+                ndr = self.store.ndrs.get(turn.conv.tenant_id, turn.conv.ndr_id)
+                if ndr and self._owes_stop(turn.conv):
+                    self._opt_out(turn, ndr, deadline)
+        except ConversationBusy:
+            self._stop_unlocked(self._load(conversation_id), deadline)
+
+    def _is_stop(self, conversation_id: str, text: str) -> bool:
+        return rules.is_opt_out(text) or self._agrees_to_stop(self._load(conversation_id), text)
+
+    def _record_stop(self, conversation_id: str) -> None:
+        """Takes no lock and saves no conversation. The timeline event marks this
+        conversation as owing the confirmation and the TMS write."""
+        conv = self._load(conversation_id)
+        ndr = self.store.ndrs.get(conv.tenant_id, conv.ndr_id)
+        if (ndr is None or not ndr.customer.phone or conv.state is State.OPTED_OUT
+                or self.store.opt_outs.is_opted_out(conv.tenant_id, ndr.customer.phone)):
+            return
+        self._event(conv, TimelineKind.OPTED_OUT, {})
+        self._remember_opt_out(conv, ndr)
+
+    def _owes_stop(self, conv: Conversation) -> bool:
+        return conv.state is not State.OPTED_OUT and any(
+            e.kind is TimelineKind.OPTED_OUT and e.conversation_id == conv.id
+            for e in self.store.timeline.for_shipment(conv.tenant_id, conv.awb))
+
+    def _stop_unlocked(self, conv: Conversation, deadline: Deadline) -> TurnResult:
+        """Another turn holds the conversation: confirm and tell the TMS now. The
+        state is left to that turn; the timer or next message finishes it."""
+        turn = _Turn(conv)
+        if self._owes_stop(conv):
+            self._say(turn, "opt_out", is_opt_out_confirmation=True)
+            try:
+                self._submit_opt_out(conv, deadline)
+            except Exception as exc:
+                log.error("opt-out submit failed", extra={"awb": conv.awb,
+                                                          "error_type": type(exc).__name__})
+        return turn.result()
+
+    def _store_inbound(self, conv: Conversation, text: str, client_msg_id: str | None) -> bool:
+        if not self.store.conversations.add_message(Message(
+                id=uuid.uuid4().hex, conversation_id=conv.id, sender=Sender.CUSTOMER,
+                text=text, client_msg_id=client_msg_id, at=self.clock.now())):
+            return False
+        self._event(conv, TimelineKind.MESSAGE_IN, {})
+        return True
+
+    def _message_turn(self, conversation_id: str, text: str, deadline: Deadline,
+                      client_msg_id: str | None) -> TurnResult:
         with self._locked(conversation_id):
             turn = _Turn(self._load(conversation_id))
             conv = turn.conv
             now = self.clock.now()
-            if not self.store.conversations.add_message(Message(
-                    id=uuid.uuid4().hex, conversation_id=conv.id, sender=Sender.CUSTOMER,
-                    text=text, client_msg_id=client_msg_id, at=now)):
+            fresh = self._store_inbound(conv, text, client_msg_id)
+            # A retry of a STOP whose turn failed still has to finish.
+            if not fresh and not self._owes_stop(conv):
                 return turn.result()
-            self._event(conv, TimelineKind.MESSAGE_IN, {})
             ndr = self.store.ndrs.get(conv.tenant_id, conv.ndr_id)
             if ndr is None or conv.state is State.OPTED_OUT:
+                return turn.result()
+            language = detect_language(text)
+            conv.language = language or conv.language
+            if self._owes_stop(conv):
+                conv.replied_at = now
+                self._opt_out(turn, ndr, deadline)
                 return turn.result()
             if self.store.opt_outs.is_opted_out(conv.tenant_id, ndr.customer.phone):
                 self._move(turn, Event.OPT_OUT)
                 return turn.result()
-            language = detect_language(text)
-            conv.language = language or conv.language
             conv.replied_at = now
             conv.due_at = None
 
@@ -154,10 +344,16 @@ class Agent:
                     self._save(turn)
                 return turn.result()
 
+            if len(text) >= _MAX_TEXT:  # cut short: what was lost may take it back
+                self._drop_read_back(turn)
             found = self._classify(text, turn.conv, ndr, deadline)
             turn.conv.language = language or turn.conv.language
-            if found.intent is Intent.OPT_OUT or self._agrees_to_stop(turn.conv, found, text):
+            if found.intent is Intent.OPT_OUT or self._agrees_to_stop(turn.conv, text):
                 self._opt_out(turn, ndr, deadline)
+            elif found.source == "llm_opt_out" or (
+                    found.intent is Intent.UNCLEAR and rules.maybe_opt_out(text)
+                    and not extract.extract(text).found):
+                self._say(turn, "ask_opt_out")
             elif turn.conv.state in _IN_FLIGHT:
                 self._pending(turn, found, text, deadline)
             elif turn.conv.state is State.RESOLVED:
@@ -172,6 +368,9 @@ class Agent:
             else:  # NEW, HANDED_TO_OPS
                 self._say(turn, "with_team")
                 self._save(turn)
+            # A read-back stays live only if this reply put the question again.
+            if not any(m.template_id.startswith("confirm") for m in turn.sent):
+                self._drop_read_back(turn)
             self._arm_timer(turn)
             return turn.result()
 
@@ -185,7 +384,9 @@ class Agent:
             if conv.due_at is None or conv.due_at > now:
                 return turn.result()
             ndr = self.store.ndrs.get(conv.tenant_id, conv.ndr_id)
-            if conv.state in _IN_FLIGHT:
+            if ndr is not None and self._owes_stop(conv):
+                self._opt_out(turn, ndr, deadline)
+            elif conv.state in _IN_FLIGHT:
                 self._apply(turn, self._submit(conv, deadline), deadline, quiet=True)
                 self._save(turn)
             elif (conv.state is State.OPTED_OUT and ndr is not None and conv.outcome is not None
@@ -196,7 +397,11 @@ class Agent:
                     or self.store.opt_outs.is_opted_out(conv.tenant_id, ndr.customer.phone)):
                 conv.due_at = None
                 self._save(turn)
-            elif conv.reminder_sent:
+            # The one reminder is for silence. After any reply, even one we could
+            # not read (it may have asked us to stop), the next step is ops.
+            elif conv.reminder_sent or any(
+                    m.sender is Sender.CUSTOMER
+                    for m in self.store.conversations.messages(conv.id)):
                 conv.due_at = None
                 conv.needs_ops = HandoffReason.NO_REPLY
                 conv.outcome = Outcome(kind=OutcomeKind.NO_REPLY,
@@ -292,7 +497,8 @@ class Agent:
         if found.intent is not Intent.UNCLEAR:
             return found
         # Address text never goes to a model, and needs none.
-        if extract.extract(text).found or conv.draft.action is Action.ADDRESS:
+        if (extract.extract(text).found or conv.draft.action is Action.ADDRESS
+                or rules.maybe_opt_out(text)):
             return found
         asked = rules.when(text)
         if asked.conflict or asked.negated:  # ambiguous on purpose: ask, do not guess
@@ -321,18 +527,15 @@ class Agent:
             return found.model_copy(update={"source": "llm_opt_out"})
         return guess
 
-    def _agrees_to_stop(self, conv: Conversation, found: Classification, text: str) -> bool:
-        """A yes, or another "stop", in reply to "do you want us to stop?"."""
+    def _agrees_to_stop(self, conv: Conversation, text: str) -> bool:
+        return (len(text) < _MAX_TEXT and self._asked_to_stop(conv)
+                and rules.agrees_to_stop(text))
+
+    def _asked_to_stop(self, conv: Conversation) -> bool:
+        """Our last message is "do you want us to stop?"."""
         sent = [m for m in self.store.conversations.messages(conv.id)
                 if m.sender is not Sender.CUSTOMER]
-        if not sent or not (sent[-1].template_id or "").startswith("ask_opt_out."):
-            return False
-        if found.intent is Intent.AFFIRM:
-            return True
-        if found.intent is not Intent.UNCLEAR or rules.when(text).found:
-            return False
-        return not rules.has_negation(text) and (
-            rules.mentions_stop(text) or rules.starts_with_yes(text))
+        return bool(sent) and (sent[-1].template_id or "").startswith("ask_opt_out.")
 
     # -- open conversation -------------------------------------------------------
     def _open_turn(self, turn: _Turn, ndr: NdrEvent, found: Classification, text: str,
@@ -348,16 +551,12 @@ class Agent:
         elif intent is Intent.WANTS_HUMAN:
             self._handoff(turn, HandoffReason.CUSTOMER_ASKED, "to_person")
         elif intent is Intent.REFUND_OR_DISCOUNT:
-            self._drop_read_back(turn)
             self._say(turn, "no_offers")
         elif intent is Intent.OFF_TOPIC and not parts.found:
             self._say(turn, "off_topic")
-        elif found.source == "llm_opt_out" or (
-                intent is Intent.UNCLEAR and rules.mentions_stop(text) and not parts.found):
-            self._drop_read_back(turn)
-            self._say(turn, "ask_opt_out")
         elif confirming and conv.draft.action and (
-                intent is Intent.AFFIRM or self._repeats(conv.draft, found, text)):
+                rules.confirms(text, conv.draft.action)
+                or self._repeats(conv.draft, found, text)):
             self._write(turn, deadline)
         elif confirming and intent is Intent.DENY:
             if conv.draft.action is not Action.ADDRESS:  # keep address parts to correct
@@ -403,8 +602,11 @@ class Agent:
             if unclear >= 2:
                 self._handoff(turn, HandoffReason.LOW_CONFIDENCE, "to_person")
             else:
-                self._say(turn, "clarify_confirm" if confirming and conv.draft.action
-                          else "clarify")
+                if confirming and conv.draft.action:
+                    self._say(turn, "clarify_confirm")
+                    self._repeat_read_back(turn)
+                else:
+                    self._say(turn, "clarify")
         turn.conv.unclear_count = unclear
         self._save(turn)
 
@@ -552,14 +754,21 @@ class Agent:
 
     def _drop_read_back(self, turn: _Turn) -> None:
         """We asked something else, so a later "yes" must not confirm the old draft."""
-        if turn.conv.state is State.AWAITING_CONFIRM:
-            turn.conv.draft = Draft()
+        conv = turn.conv
+        offered = (conv.state is State.RESOLVED and conv.draft.action is Action.REATTEMPT
+                   and conv.outcome is not None and conv.outcome.reattempt is None
+                   and conv.needs_ops is not HandoffReason.TMS_UNKNOWN)
+        if conv.state is State.AWAITING_CONFIRM:
+            conv.draft = Draft()
             self._move(turn, Event.NO)
+        elif offered:  # a follow-up booking read back after an address or payment change
+            conv.draft = Draft()
+            self._save(turn)
 
     def _repeats(self, draft: Draft, found: Classification, text: str) -> bool:
         """A yes in other words to what was just read back: "haan kal shaam theek
         hai", "yes cancel it", "the address is correct"."""
-        if "?" in text:
+        if "?" in text or draft.action is Action.RTO:  # RTO: `rules.confirms` only
             return False
         if rules.address_ok(text) and not extract.extract(text).found \
                 and draft.action in (Action.REATTEMPT, Action.ADDRESS):
@@ -568,8 +777,7 @@ class Agent:
             return False
         if found.intent is Intent.RESCHEDULE and draft.action is Action.REATTEMPT:
             return self._matches(draft, found)
-        return (found.intent, draft.action) in ((Intent.CANCEL_OR_NOT_ORDERED, Action.RTO),
-                                                (Intent.PREPAID, Action.PAYMENT_MODE))
+        return (found.intent, draft.action) == (Intent.PREPAID, Action.PAYMENT_MODE)
 
     def _matches(self, draft: Draft, found: Classification) -> bool:
         day = self._date_of(found.model_dump()) if found.date_ref else draft.date
@@ -750,7 +958,7 @@ class Agent:
         elif conv.needs_ops is HandoffReason.TMS_UNKNOWN and draft.action is Action.REATTEMPT \
                 and intent in (Intent.AFFIRM, Intent.UNCLEAR):
             self._apply(turn, self._submit(conv, deadline), deadline)
-        elif offered and intent is Intent.AFFIRM and draft.date and draft.slot:
+        elif offered and draft.date and draft.slot and rules.confirms(text, draft.action):
             self._write(turn, deadline)
         elif offered and intent is Intent.DENY:
             conv.draft = Draft()
@@ -780,11 +988,13 @@ class Agent:
 
     def _opt_out(self, turn: _Turn, ndr: NdrEvent, deadline: Deadline) -> None:
         conv = turn.conv
+        recorded = self._owes_stop(conv)
         self._remember_opt_out(conv, ndr)
         conv.outcome = Outcome(kind=OutcomeKind.OPT_OUT, decided_at=self.clock.now())
         conv.due_at = self.clock.now() + _RECOVER_AFTER
         self._move(turn, Event.OPT_OUT)
-        self._event(turn.conv, TimelineKind.OPTED_OUT, {})
+        if not recorded:
+            self._event(turn.conv, TimelineKind.OPTED_OUT, {})
         self._say(turn, "opt_out", is_opt_out_confirmation=True)
         self._send_opt_out(turn, deadline)
 
@@ -792,9 +1002,7 @@ class Agent:
         """Tell the TMS. The same intent every time, so repeating it is safe."""
         conv = turn.conv
         try:
-            result = self.writeback.submit(WriteIntent(
-                tenant_id=conv.tenant_id, ndr_id=conv.ndr_id, awb=conv.awb, action=Action.OPT_OUT,
-                payload=OptOutPayload(), conversation_id=conv.id), deadline=deadline)
+            result = self._submit_opt_out(conv, deadline)
             confirmed = result.status is OutboxStatus.CONFIRMED
             conv.due_at = None  # queued: the outbox owns the retries from here
         except Exception as exc:
@@ -809,6 +1017,11 @@ class Agent:
             conv.needs_ops = None
         self._save(turn)
 
+    def _submit_opt_out(self, conv: Conversation, deadline: Deadline) -> WritebackResult:
+        return self.writeback.submit(WriteIntent(
+            tenant_id=conv.tenant_id, ndr_id=conv.ndr_id, awb=conv.awb, action=Action.OPT_OUT,
+            payload=OptOutPayload(), conversation_id=conv.id), deadline=deadline)
+
     # -- helpers ------------------------------------------------------------------
     @staticmethod
     def _was_silent(conv: Conversation) -> bool:
@@ -822,8 +1035,8 @@ class Agent:
             return
         due = None
         if conv.state in _OPEN:
-            due = self.clock.now() + (self.handoff_after if conv.reminder_sent
-                                      else self.reminder_after)
+            # they have replied: no reminder, ops takes over if nothing more comes
+            due = self.clock.now() + self.reminder_after + self.handoff_after
         if conv.state is not State.HANDED_TO_OPS and conv.needs_ops is HandoffReason.NO_REPLY:
             conv.needs_ops = None
         conv.due_at = due
@@ -907,21 +1120,47 @@ class Agent:
         conv = self.store.conversations.get(conversation_id)
         if conv is None:
             raise ConversationNotFound("no such conversation")
+        if conv.channel is Channel.WEB and self.store.telegram.chat_for(conv.id) is not None:
+            conv.channel = Channel.TELEGRAM  # linked while the conversation was busy
         return conv
 
     @contextmanager
     def _locked(self, conversation_id: str) -> Iterator[None]:
         name, owner = f"conv:{conversation_id}", uuid.uuid4().hex
-        for _ in range(100):  # about 10 s: a double submit waits for the first turn
-            if self.store.locks.acquire(name, owner, now=self.clock.now(), ttl_s=_LOCK_TTL_S):
+        for _ in range(_LOCK_TTL_S * 10 + 20):  # outlasts a lease left by a dead process
+            taken = self.clock.now()
+            if self.store.locks.acquire(name, owner, now=taken, ttl_s=_LOCK_TTL_S):
                 break
             time.sleep(0.1)
         else:
             raise ConversationBusy("conversation is busy")
+        done = threading.Event()
+        beat = threading.Thread(target=self._keep_lease, daemon=True,
+                                args=(name, owner, taken + timedelta(seconds=_LOCK_TTL_S), done))
+        beat.start()
         try:
             yield
         finally:
+            done.set()
+            beat.join()  # before the release, or a late beat would take the lock again
             self.store.locks.release(name, owner)
+
+    def _keep_lease(self, name: str, owner: str, expires: datetime,
+                    done: threading.Event) -> None:
+        """A live turn keeps its lock however long it takes. `acquire` with
+        now=our own expiry succeeds only while the lease is still ours: anyone
+        who took it after it lapsed has a later expiry."""
+        while not done.wait(_LOCK_BEAT_S):
+            try:
+                extend = int((self.clock.now() + timedelta(seconds=_LOCK_TTL_S)
+                              - expires).total_seconds())
+                if extend < 1:
+                    continue
+                if not self.store.locks.acquire(name, owner, now=expires, ttl_s=extend):
+                    return
+                expires += timedelta(seconds=extend)
+            except Exception as exc:
+                log.warning("lock renewal failed", extra={"error_type": type(exc).__name__})
 
 
 _THANKS = frozenset("thanks thank you thx ty ok okay great good fine dhanyavad dhanyawad shukriya nandri "

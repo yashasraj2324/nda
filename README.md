@@ -1,6 +1,6 @@
 # Dellivery NDR Rescue
 
-An agent that reaches customers after a failed cash-on-delivery attempt (NDR) on a WhatsApp-style chat, fixes the problem and writes the result back to the TMS, with an ops console.
+An agent that reaches customers after a failed cash-on-delivery attempt (NDR) on a WhatsApp-style chat (and optionally Telegram), fixes the problem and writes the result back to the TMS, with an ops console.
 
 Pilot in progress. `/healthz` lists under `missing` any component not yet built.
 
@@ -8,7 +8,7 @@ Pilot in progress. `/healthz` lists under `missing` any component not yet built.
 
     in-process tick (every 60 s) -----+
     TMS webhook ----------------------+-> ingest --+
-    web chat, eval hooks --------------------------+-> agent -> channel (opt-out, guard)
+    web chat, eval hooks, Telegram ----------------+-> agent -> channel (opt-out, guard) -> chat
     ops console -----------------------------------+     |-> redactor -> LLM (optional)
                                                          |-> outbox write-back -> TMS client -> TMS
                                                          +-> store (SQLite on a persistent disk)
@@ -32,6 +32,20 @@ Reminders and polling run when `TICK_INTERVAL_S` is above 0 (for example `TICK_I
 `TEST_DATABASE_URL=postgresql://...` also runs the store tests on Postgres. It **drops the tables** there, so use a throwaway database. CI does this with a temporary service container.
 
 If pytest reports `PermissionError` on its temp folder, add `--basetemp=<some writable folder>`.
+
+### Telegram (optional second channel)
+
+A bot cannot message a customer first. The operator creates a link in the console (`t.me/<bot>?start=<token>`, single use, 24 hours) and passes it to the customer, who opens it and presses Start. The web chat keeps working either way.
+
+1. In Telegram, ask [@BotFather](https://t.me/BotFather) for a new bot (`/newbot`). Use a **separate bot for local runs**, never the deployed one.
+2. Put `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` and `TELEGRAM_WEBHOOK_SECRET` (letters, digits, `_` and `-` only) in `.env`. The feature is off unless all three are set.
+3. Run the web app as above and, in a second terminal, the poller:
+
+        python -m app.channels.telegram
+
+    Telegram refuses polling while the bot has a webhook. `--delete-webhook` (or `TELEGRAM_POLLING=1`) deletes it first, which stops incoming messages to whatever deployment registered it, until that deployment restarts.
+
+The web app never polls. A deployment uses the webhook instead: at startup it registers `$PUBLIC_BASE_URL/api/telegram/webhook` with the secret. If that fails, the app still starts and logs `telegram webhook not registered`.
 
 ## Deploy (Railway, one instance with a persistent volume)
 
@@ -74,17 +88,25 @@ Commands are for Git Bash in the project folder. These steps create cloud resour
         railway variable set PUBLIC_BASE_URL=https://<the domain> --skip-deploys
         railway up --ci
 
+For Telegram, before `railway up` (the token is read without echo, so it stays out of the shell history):
+
+    read -rs -p 'Bot token: ' T; printf %s "$T" | railway variable set TELEGRAM_BOT_TOKEN --stdin --skip-deploys; unset T; echo
+    python -c "import secrets; print(secrets.token_urlsafe(32), end='')" | railway variable set TELEGRAM_WEBHOOK_SECRET --stdin --skip-deploys
+    railway variable set TELEGRAM_BOT_USERNAME=<bot username, without @> --skip-deploys
+
+On a project that is already running, set them the same way and then run `railway up --ci`. Check `railway logs` for `telegram webhook registered`.
+
 `DATABASE_URL` and `TICK_INTERVAL_S=60` are set in the `Dockerfile`; one instance with no sleeping is set in `railway.json`.
 
 ### Verify
 
     curl -s https://<the domain>/healthz
 
-Expect `"database":"ok"`, `"eval_hooks":true` and `"missing"` listing only components not built yet. Note `storage_created_at`, run `railway redeploy`, and check it is unchanged: that shows the volume is kept. Logs: `railway logs`.
+Expect `"database":"ok"`, `"eval_hooks":true` and `"missing": []`. Note `storage_created_at`, run `railway redeploy`, and check it is unchanged: that shows the volume is kept. Logs: `railway logs`.
 
 ### The periodic tick
 
-A thread in the app calls `ingest.tick` every `TICK_INTERVAL_S` seconds. Due times, outbox, cursors and locks are database rows, so a restart only delays the next run. No external scheduler is needed. Until `app/ingest` exists, `/healthz` shows `waiting_for_ingest` and **nothing polls and no reminder fires**.
+A thread in the app calls `ingest.tick` every `TICK_INTERVAL_S` seconds. Due times, outbox, cursors and locks are database rows, so a restart only delays the next run. No external scheduler is needed. `/healthz` shows its state and last run under `tick`.
 
 ### What this setup costs in reliability
 
@@ -111,6 +133,8 @@ See [.env.example](.env.example). Real environment variables override `.env`; `.
 | `CRON_SECRET`, `WEBHOOK_SECRET`, `PUBLIC_BASE_URL` | deployments | tick and webhook |
 | `CONSOLE_PASSWORD` | for the console | basic auth on `/console`, any user name; unset disables it |
 | `ENABLE_EVAL_HOOKS` | graded deploy | `1` exposes `/api/eval` |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_WEBHOOK_SECRET` | no | Telegram bot; off unless all three are set |
+| `TELEGRAM_POLLING` | no | local only: `1` lets the poller delete the bot's webhook |
 | `NVIDIA_API_KEY` | no | unset means rules only |
 | `NVIDIA_BASE_URL`, `NVIDIA_MODEL`, `NVIDIA_DECISION_MODEL`, `LLM_TIMEOUT_S`, `DECISION_TIMEOUT_S` | no | LLM layer |
 | `REMINDER_AFTER_MINUTES`, `HANDOFF_AFTER_MINUTES` | no | 120 and 120 |
@@ -120,10 +144,12 @@ See [.env.example](.env.example). Real environment variables override `.env`; `.
 
 ## Known limits
 
-- The Railway deployment, the Docker image and Postgres are unverified.
+- The Railway deployment was checked only with an early version ([docs/decisions.md](docs/decisions.md), D14). The current code there and Postgres are unverified.
+- Telegram has not been tried against the real Telegram API: tests replace the network call.
+- Whoever opens a Telegram link first gets that conversation. Delivery is not retried: the message stays on the web chat and the console.
 - No schema migrations: a column change needs a new database.
 - One database connection per instance, so queries within an instance are serialised.
 - Console login has no rate limit or per-user accounts: use a long random password.
 - Log scrubbing is pattern based and cannot recognise names or free-text addresses. Code must not log them.
 - The webhook secret is in the URL path: it is scrubbed from our logs but can appear in the host's access logs.
-- WhatsApp-style web chat only, no real WhatsApp provider.
+- No real WhatsApp provider: a WhatsApp-style web chat, plus optional Telegram.

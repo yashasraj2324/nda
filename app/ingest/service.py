@@ -273,7 +273,7 @@ class NdrIngest:
     def _candidates(self, tenant: str) -> Iterator[tuple[str, str, str]]:
         """(ndr_id, awb, phone). First those whose opening never went out."""
         for conv in self._store.conversations.search(tenant, state=State.NEW, limit=50):
-            if conv.channel is Channel.WEB:
+            if conv.channel in (Channel.WEB, Channel.TELEGRAM):
                 ndr = self._store.ndrs.get(tenant, conv.ndr_id)
                 if ndr is not None:
                     yield ndr.ndr_id, ndr.awb, ndr.customer.phone

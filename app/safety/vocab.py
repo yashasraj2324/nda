@@ -111,7 +111,7 @@ _TANGLISH = """
 aama aamam aam sari seri illa illai vendam venda venaam venam venum vendum mudiyathu mudiyadhu
 mudiyum naan enakku en ennai naanga neenga neengal unga ungal ungalukku athu ithu adhu idhu
 avanga enna yen eppo eppadi enga yaar evlo evvalavu
-naalai nalai naalaikku nalaikku innaikku inniku inaiku indru ippo ippothu nethu appuram piragu
+ku naalai nalai naalaikku nalaikku innaikku inniku inaiku indru ippo ippothu nethu appuram piragu
 marupadiyum thirumba kaalai kalai kaalaila madhiyam mathiyam maalai malai maalaila iravu naal
 vaaram mani manikku
 vaanga vanga vaarungal varum vara vandhu varen anuppu anuppunga anupunga kudunga kodunga

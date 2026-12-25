@@ -114,3 +114,11 @@ def test_promise_blocked(text):
 @pytest.mark.parametrize("text", ALLOWED)
 def test_ordinary_reply_allowed(text):
     assert PromiseGuard().violations(text) == []
+
+
+@pytest.mark.parametrize("text", [
+    "delivery is on us", "charge maaf kar diya", "விலையில் குறைப்பு தருகிறோம்",
+    "we will adjust the amount", "pay only half",
+])
+def test_indirect_offers_are_blocked(text):
+    assert PromiseGuard().violations(text)

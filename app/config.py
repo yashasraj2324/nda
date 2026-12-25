@@ -34,6 +34,14 @@ class Settings(BaseModel):
     public_base_url: str = ""
     enable_eval_hooks: bool = False
 
+    # Telegram bot, the optional second channel. Off unless all three are set.
+    telegram_bot_token: SecretStr | None = None
+    telegram_bot_username: str = ""
+    telegram_webhook_secret: SecretStr | None = None  # A-Z a-z 0-9 _ - only
+    # Local runs only: lets `python -m app.channels.telegram` DELETE the bot's webhook
+    # before polling. The web app itself never polls.
+    telegram_polling: bool = False
+
     # LLM layer: rules first, then the decision model, then the chat model.
     nvidia_api_key: SecretStr | None = None
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
@@ -56,11 +64,19 @@ class Settings(BaseModel):
 
     deployed: bool = False  # running from our Docker image
 
+    @property
+    def telegram_enabled(self) -> bool:
+        return bool(self.telegram_bot_token and self.telegram_bot_username
+                    and self.telegram_webhook_secret)
+
     def secrets(self) -> list[str]:
         """Values the log handler must never print."""
         values = [v.get_secret_value() for _, v in self if isinstance(v, SecretStr)]
         if self.database_url.startswith("postgres"):
             values.append(self.database_url)
+        if self.telegram_bot_token:
+            # Also the part after the colon: it survives if the number before it is masked.
+            values.append(self.telegram_bot_token.get_secret_value().partition(":")[2])
         return [v for v in values if len(v) >= 6]
 
 

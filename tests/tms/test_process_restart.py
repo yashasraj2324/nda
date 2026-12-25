@@ -19,14 +19,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 CHILD = """
 import sys
+url, base, tenant, root = sys.argv[1:]
+# Set explicitly: no reliance on the working directory or a `tests` package.
+sys.path[:0] = [root, root + "/tests/tms"]
 from datetime import datetime, timedelta, timezone
 from app.contracts import Action, Deadline, ReattemptPayload, WriteIntent
 from app.db import open_store
 from app.tms.client import HttpTmsClientFactory
 from app.writeback.service import OutboxWriteback
-from tests.tms.fake_tms import Clock
+from fake_tms import Clock
 
-url, base, tenant = sys.argv[1:]
 store, clock = open_store(url, "test-secret"), Clock()
 writeback = OutboxWriteback(store, HttpTmsClientFactory(base, store, clock), clock)
 intent = WriteIntent(tenant_id=tenant, ndr_id="NDR00000", awb="AWB00000",
@@ -68,13 +70,13 @@ def test_killed_mid_write_then_restarted_gives_one_reattempt(tmp_path):
     server = serve(world.fake, applied, release)
     child = subprocess.Popen(
         [sys.executable, "-c", CHILD, world.url,
-         f"http://127.0.0.1:{server.server_port}", world.tenant], cwd=ROOT)
+         f"http://127.0.0.1:{server.server_port}", world.tenant, str(ROOT)], cwd=ROOT)
     try:
         assert applied.wait(30), "the child never sent the write"
         child.kill()
         child.wait(10)
         world.boot()
-        world.clock.sleep(61)  # the dead process's lease expires
+        world.clock.sleep(121)  # the dead process's lease expires
         assert [e.status for e in world.drain()] == [OutboxStatus.CONFIRMED]
         assert world.submit().status is OutboxStatus.CONFIRMED
         assert world.fake.scheduled() == 1

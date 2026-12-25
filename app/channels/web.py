@@ -17,9 +17,10 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agent import rules
 from app.contracts import (
-    Clock, Conversation, Message, OutboundGuard, OutboundMessage, Sender, SendBlocked,
-    State, Store, TimelineEvent, TimelineKind,
+    Channel, Clock, Conversation, Message, OutboundGuard, OutboundMessage, Sender, SendBlocked,
+    State, Store, TelegramSender, TimelineEvent, TimelineKind,
 )
 
 
@@ -27,8 +28,10 @@ log = logging.getLogger("app.channels")
 
 
 class WebChannel:
-    def __init__(self, store: Store, guard: OutboundGuard, clock: Clock) -> None:
+    def __init__(self, store: Store, guard: OutboundGuard, clock: Clock,
+                 telegram: TelegramSender | None = None) -> None:
         self.store, self.guard, self.clock = store, guard, clock
+        self.telegram = telegram
 
     def send(self, conversation: Conversation, message: OutboundMessage, *,
              sender: Sender = Sender.AGENT,
@@ -51,12 +54,29 @@ class WebChannel:
         stored = Message(id=uuid.uuid4().hex, conversation_id=conversation.id, sender=sender,
                          text=message.text, template_id=message.template_id, at=now)
         self.store.conversations.add_message(stored)
+        data = {"sender": sender.value, "template_id": message.template_id}
+        linked = (conversation.channel is Channel.WEB
+                  and self.store.telegram.chat_for(conversation.id) is not None)
+        if linked or conversation.channel is Channel.TELEGRAM:
+            data["delivered"] = self._deliver(conversation, message.text)
         self.store.timeline.append(TimelineEvent(
             id=f"{int(now.timestamp() * 1_000_000):017d}-{uuid.uuid4().hex[:8]}",
             tenant_id=conversation.tenant_id, awb=conversation.awb, ndr_id=conversation.ndr_id,
             conversation_id=conversation.id, kind=TimelineKind.MESSAGE_OUT,
-            data={"sender": sender.value, "template_id": message.template_id}, at=now))
+            data=data, at=now))
         return stored
+
+    def _deliver(self, conversation: Conversation, text: str) -> bool:
+        """The message is already stored: a delivery failure never raises."""
+        if self.telegram is None:
+            return False
+        try:
+            chat_id = self.store.telegram.chat_for(conversation.id)
+            return chat_id is not None and self.telegram.deliver(chat_id, text)
+        except Exception as exc:
+            log.warning("telegram delivery failed", extra={"awb": conversation.awb,
+                                                          "error_type": type(exc).__name__})
+            return False
 
 
 # -- the chat page -------------------------------------------------------------
@@ -118,7 +138,7 @@ def post(conversation_id: str, body: ChatBody, request: Request) -> JSONResponse
     since = container.clock.now() - timedelta(minutes=1)
     recent = sum(1 for m in container.store.conversations.messages(conversation_id)
                  if m.sender is Sender.CUSTOMER and m.at > since)
-    if recent >= MAX_PER_MINUTE:
+    if recent >= MAX_PER_MINUTE and not rules.is_opt_out(body.text):  # STOP always gets in
         raise HTTPException(429, "too many messages, wait a minute")
     try:
         container.agent.handle_message(conversation_id, body.text, deadline=container.deadline(),

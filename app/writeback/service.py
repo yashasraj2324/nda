@@ -11,8 +11,11 @@ Rules, in the order they are applied:
    the same key and body. 4xx rejects; after an unknown attempt only once a read
    shows the write did not land.
 
-There is no separate start-up step: an entry whose sender died keeps an expiring
-lease, and `drain` (or `submit` of the same intent) reconciles it once it expires.
+Nothing is resent while an earlier attempt may still be running: in this process
+an in-flight registry says so whatever the clock does, and across processes the
+lease, restarted just before the POST, far outlasts one bounded request. There is
+no separate start-up step: a dead process leaves no registry, only a lease, and
+`drain` (or `submit` of the same intent) reconciles the entry once it expires.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import random
+import threading
 import time
 import uuid
 from datetime import timedelta
@@ -49,12 +53,19 @@ from app.tms.client import NotApplied
 
 log = logging.getLogger("app.writeback")
 
-LEASE_S = 60  # longer than one read plus one send
+LEASE_S = 120  # from the start of an attempt, and again from the start of its POST
+SEND_MARGIN_S = 30  # every call must end this long before the lease does
+TIMEOUT_SETTLE_S = 10.0  # after a timeout the TMS may still be applying the write
 MAX_INLINE_ROUNDS = 6  # per submit; after that the tick takes over
 MAX_WAIT_S = 20.0  # longest inline sleep for an entry to become due
 BACKOFF_CAP_S = 300.0  # waits above MAX_WAIT_S are left to the tick
 
 TERMINAL = (OutboxStatus.CONFIRMED, OutboxStatus.REJECTED, OutboxStatus.CANCELLED)
+
+
+# Entries this process is working on. Module level: shared by every instance here.
+_in_flight: set[str] = set()
+_in_flight_lock = threading.Lock()
 
 
 def entry_id_for(key: str) -> str:
@@ -118,6 +129,9 @@ class OutboxWriteback:
         self._clock = clock
         self._sleep = sleep or getattr(tms, "sleep", time.sleep)
         self._rng = rng or random.Random()
+        # Entries a caller was told are unknown. Another worker may settle one, so
+        # that no later drain sees it change: report it from here instead.
+        self._owed: set[str] = set()
 
     # -- public ---------------------------------------------------------------
     def submit(self, intent: WriteIntent, *, deadline: Deadline) -> WritebackResult:
@@ -131,6 +145,8 @@ class OutboxWriteback:
                 return refusal
         assert entry is not None
         entry = self._drive(entry, deadline, snapshot)
+        if entry.status not in TERMINAL:
+            self._owed.add(entry.id)
         return self._result(entry)
 
     def drain(self, *, deadline: Deadline, limit: int = 20) -> list[OutboxEntry]:
@@ -146,6 +162,13 @@ class OutboxWriteback:
                 continue
             if after is not None and after.status != entry.status:
                 changed.append(after)
+        reported = {e.id for e in changed}
+        for entry_id in list(self._owed):
+            settled = self._store.outbox.get(entry_id)
+            if settled is None or settled.status in TERMINAL:
+                self._owed.discard(entry_id)
+                if settled is not None and entry_id not in reported:
+                    changed.append(settled)
         return changed
 
     # -- creating -------------------------------------------------------------
@@ -221,14 +244,26 @@ class OutboxWriteback:
 
     def _attempt(self, entry: OutboxEntry, client: Any, deadline: Deadline,
                  snapshot: Shipment | None) -> OutboxEntry | None:
-        """Lease, read, send at most once. None if the lease was not available."""
+        """Lease, read, send at most once. None if someone else has the entry."""
+        with _in_flight_lock:
+            if entry.id in _in_flight:
+                return None  # an expired lease does not make a running send dead
+            _in_flight.add(entry.id)
+        try:
+            return self._leased_attempt(entry, client, deadline, snapshot)
+        finally:
+            with _in_flight_lock:
+                _in_flight.discard(entry.id)
+
+    def _leased_attempt(self, entry: OutboxEntry, client: Any, deadline: Deadline,
+                        snapshot: Shipment | None) -> OutboxEntry | None:
         now = self._clock.now()
         until = now + timedelta(seconds=LEASE_S)
         leased = self._store.outbox.lease(entry.id, now=now, until=until)
         if leased is None:
             return None
         # Calls must end before the lease does.
-        within = Deadline(at=min(deadline.at, until - timedelta(seconds=10)))
+        within = Deadline(at=min(deadline.at, until - timedelta(seconds=SEND_MARGIN_S)))
         sent_before = leased.attempts  # > 0: an earlier request may have landed
         # T6: after an opt-out the TMS refuses every other write, so it goes last.
         if leased.action is Action.OPT_OUT and self._earlier_unsettled(leased):
@@ -255,7 +290,10 @@ class OutboxWriteback:
         # Persist "a request is going out" first: a crash from here means unknown.
         leased.attempts = sent_before + 1
         leased.updated_at = self._clock.now()
+        leased.lease_until = leased.updated_at + timedelta(seconds=LEASE_S)
         self._store.outbox.update(leased)
+        within = Deadline(at=min(deadline.at,
+                                 leased.lease_until - timedelta(seconds=SEND_MARGIN_S)))
         try:
             response = client.send_write(awb=leased.awb, action=leased.action, body=leased.body,
                                          key=leased.idempotency_key, deadline=within)
@@ -314,7 +352,10 @@ class OutboxWriteback:
         previous = entry.last_error_code
         delay = min(BACKOFF_CAP_S, 2.0 ** min(entry.attempts, 9))
         entry.status = OutboxStatus.UNKNOWN if entry.attempts else OutboxStatus.PENDING
-        entry.next_attempt_at = now + timedelta(seconds=delay * self._rng.uniform(0.5, 1.0))
+        delay *= self._rng.uniform(0.5, 1.0)
+        if code == "TIMEOUT" and entry.attempts:
+            delay = max(delay, TIMEOUT_SETTLE_S)
+        entry.next_attempt_at = now + timedelta(seconds=delay)
         entry.last_error_code = code
         entry.lease_until = None
         entry.updated_at = now
