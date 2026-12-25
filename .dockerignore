@@ -1,0 +1,17 @@
+data/
+.env
+.env.*
+.venv/
+.git/
+.claude/
+.qodo/
+.vercel/
+notebooks/
+tests/
+evals/
+docs/
+scripts/
+M1_Discovery_and_Plan.md
+*.db
+*.db-*
+**/__pycache__/

@@ -1,0 +1,20 @@
+# Per-brand settings. Unknown brands use `default`.
+# tone: casual | neutral | formal (changes the greeting only)
+# languages: only languages with written templates (English for now)
+# allowed_actions: what the bot may write for the brand; opt-out is always allowed
+default:
+  tone: neutral
+  languages: [en]
+  allowed_actions: [reattempt, address, payment-mode, rto, opt-out]
+
+brands:
+  "Bewakoof": {tone: casual}
+  "Bombay Shaving Co": {}
+  "Lenskart Lite": {tone: formal}
+  "Mamaearth": {}
+  "Plum": {}
+  "Snitch": {tone: casual}
+  "Sugar Cosmetics": {}
+  "The Souled Store": {tone: casual}
+  "Wakefit": {}
+  "boAt": {tone: casual}
