@@ -8,4 +8,3 @@ __pycache__/
 *.db-*
 .ipynb_checkpoints/
 .pytest_cache/
-.vercel/

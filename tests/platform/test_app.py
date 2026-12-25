@@ -104,13 +104,14 @@ def test_logs_are_json_and_scrubbed(main):
     assert json.loads(line)["duration_ms"] == 42
 
 
-def test_vercel_refuses_sqlite_and_missing_secret():
+def test_deployment_needs_secret_and_absolute_database_path():
     from app.config import ConfigError, load_settings
 
-    with pytest.raises(ConfigError):
-        load_settings({"VERCEL": "1", "APP_SECRET_KEY": "x"}, env_file=None)
-    with pytest.raises(ConfigError):
-        load_settings({"VERCEL": "1", "DATABASE_URL": "postgresql://h/d"}, env_file=None)
+    good = {"FLY_APP_NAME": "x", "DATABASE_URL": "sqlite:////data/app.db", "APP_SECRET_KEY": "k"}
+    assert load_settings(good, env_file=None).deployed
+    for bad in ({"DATABASE_URL": ""}, {"DATABASE_URL": "sqlite:///./local.db"}, {"APP_SECRET_KEY": ""}):
+        with pytest.raises(ConfigError):
+            load_settings({**good, **bad}, env_file=None)
 
 
 def test_env_file_is_overridden_by_environment(tmp_path):
@@ -138,6 +139,49 @@ def test_dependency_lists_match():
 
 
 def test_secrets_and_data_are_ignored():
-    for name in (".gitignore", ".vercelignore", ".dockerignore"):
+    for name in (".gitignore", ".dockerignore"):
         lines = (ROOT / name).read_text().split()
         assert "data/" in lines and ".env" in lines, name
+
+
+def test_storage_marker_survives_restart(main, tmp_path):
+    first = client(main, tmp_path).get("/healthz").json()["storage_created_at"]
+    assert first and client(main, tmp_path).get("/healthz").json()["storage_created_at"] == first
+
+
+def test_ticker_runs_and_survives_a_failing_tick(main, tmp_path):
+    import threading
+
+    from app.contracts import TickReport
+
+    app = main.create_app(settings(tmp_path, TICK_INTERVAL_S="1"))
+    ticker = app.state.ticker
+    ran = threading.Semaphore(0)
+
+    class FakeIngest:
+        calls = 0
+
+        def tick(self, *, deadline):
+            self.calls += 1
+            ran.release()
+            if self.calls == 1:
+                raise RuntimeError("boom")
+            return TickReport()
+
+    app.state.container.ingest = FakeIngest()
+    ticker.status, ticker.interval = "idle", 0.01
+    with TestClient(app):
+        assert ran.acquire(timeout=5) and ran.acquire(timeout=5)
+    assert not ticker._thread.is_alive()
+    assert ticker.status == "ok"
+
+
+def test_ticker_is_off_by_default(main, tmp_path):
+    assert client(main, tmp_path).get("/healthz").json()["tick"]["status"] == "off"
+
+
+def test_railway_config_keeps_one_instance_awake():
+    deploy = json.loads((ROOT / "railway.json").read_text())["deploy"]
+    assert deploy["numReplicas"] == 1 and deploy["sleepApplication"] is False
+    assert deploy["healthcheckPath"] == "/healthz"
+    assert "sqlite:////data/app.db" in (ROOT / "Dockerfile").read_text()

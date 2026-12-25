@@ -1,4 +1,4 @@
-"""Settings from the environment. A local `.env` is read off Vercel; real
+"""Settings from the environment. A local `.env` is read unless deployed; real
 environment variables win over it. Secrets are SecretStr and never printed."""
 
 from __future__ import annotations
@@ -44,6 +44,7 @@ class Settings(BaseModel):
 
     request_deadline_s: int = Field(default=240, gt=0)
     tick_budget_s: int = Field(default=25, gt=0)
+    tick_interval_s: int = Field(default=0, ge=0)  # in-process scheduler; 0 = off
     reminder_after_minutes: int = Field(default=120, gt=0)  # no reply -> one reminder
     handoff_after_minutes: int = Field(default=120, gt=0)  # after the reminder -> ops
     send_window_start_hour: int = Field(default=9, ge=0, le=23)  # IST, business-initiated only
@@ -53,7 +54,7 @@ class Settings(BaseModel):
     ops_contact: str = ""  # shown to angry customers; never invent a number
     log_level: str = "INFO"
 
-    on_vercel: bool = False
+    deployed: bool = False  # running from our Docker image
 
     def secrets(self) -> list[str]:
         """Values the log handler must never print."""
@@ -84,20 +85,22 @@ def read_env_file(path: Path) -> dict[str, str]:
 def load_settings(environ: Mapping[str, str] | None = None,
                   env_file: Path | None = ROOT / ".env") -> Settings:
     environ = os.environ if environ is None else environ
-    on_vercel = bool(environ.get("VERCEL"))
-    merged = {} if on_vercel or env_file is None else read_env_file(env_file)
+    deployed = bool(environ.get("FLY_APP_NAME") or environ.get("REQUIRE_SECRETS"))
+    merged = {} if deployed or env_file is None else read_env_file(env_file)
     merged.update(environ)
     # An empty value means "not set".
     data = {name: merged[name.upper()] for name in Settings.model_fields
             if merged.get(name.upper(), "").strip()}
-    data["on_vercel"] = on_vercel
+    data["deployed"] = deployed
     settings = Settings.model_validate(data)
 
     local_sqlite = settings.database_url.startswith("sqlite:")
-    if on_vercel and not settings.database_url.startswith(("postgres://", "postgresql://")):
-        raise ConfigError("DATABASE_URL must be Postgres on Vercel (no persistent disk)")
+    # sqlite:////data/app.db is absolute; a relative path is lost with the container.
+    if deployed and local_sqlite and not settings.database_url.startswith("sqlite:////"):
+        raise ConfigError("DATABASE_URL must be an absolute path on the persistent disk, "
+                          "for example sqlite:////data/app.db")
     if settings.app_secret_key is None:
-        if on_vercel or not local_sqlite or merged.get("REQUIRE_SECRETS"):
+        if deployed or not local_sqlite:
             raise ConfigError("APP_SECRET_KEY is required for a deployment")
         logging.getLogger("app.config").warning(
             "APP_SECRET_KEY unset: using a development key (local only)")

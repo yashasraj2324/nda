@@ -17,8 +17,10 @@ import logging
 import re
 import secrets
 import sys
+import threading
 import time
 import traceback
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -252,6 +254,59 @@ ROUTERS: tuple[tuple[str, str], ...] = (
 )
 
 
+# -- periodic tick ------------------------------------------------------------
+class Ticker:
+    """Calls ingest.tick on an always-on host. All tick state is in the database
+    (due times, outbox, cursors, locks), so a restart only delays the next run."""
+
+    def __init__(self, container: Container) -> None:
+        self.container = container
+        self.interval = container.settings.tick_interval_s
+        self.status = "off" if not self.interval else "idle"
+        if self.interval and "ingest" in container.missing:
+            self.status = "waiting_for_ingest"
+        self.last_run_at: str | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def run_once(self) -> None:
+        try:
+            budget = self.container.settings.tick_budget_s
+            report = self.container.ingest.tick(deadline=self.container.deadline(budget))
+            self.status = "ok"
+            log.info("tick", extra={"report": report.model_dump()})
+        except Exception:
+            self.status = "error"
+            log.exception("tick failed")
+        self.last_run_at = self.container.clock.now().isoformat(timespec="seconds")
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.interval):
+            self.run_once()
+
+    def start(self) -> None:
+        if self.status == "waiting_for_ingest":
+            log.warning("tick not started: app/ingest is not built yet")
+        elif self.interval:
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._loop, name="ticker", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=10)
+
+
+def storage_created_at(container: Container) -> str:
+    """Written once per database. Unchanged after a restart means the disk persisted."""
+    stored = container.store.cursors.get("storage_created_at")
+    if stored is None:
+        stored = container.clock.now().isoformat(timespec="seconds")
+        container.store.cursors.set("storage_created_at", stored)
+    return stored
+
+
 # -- console auth -------------------------------------------------------------
 def _is_console(path: str) -> bool:
     return path == "/console" or path.startswith("/console/")
@@ -286,8 +341,20 @@ def create_app(settings: Settings | None = None, clock: Any = None) -> FastAPI:
     setup_logging(settings)
     container = build_container(settings, clock)
 
-    docs = {} if not settings.on_vercel else {"docs_url": None, "redoc_url": None, "openapi_url": None}
-    app = FastAPI(title="Dellivery NDR Rescue", **docs)
+    ticker = Ticker(container)
+    storage_created_at(container)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        ticker.start()
+        try:
+            yield
+        finally:
+            ticker.stop()
+
+    docs = {} if not settings.deployed else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    app = FastAPI(title="Dellivery NDR Rescue", lifespan=lifespan, **docs)
+    app.state.ticker = ticker
     app.state.settings = settings
     app.state.container = container
 
@@ -324,8 +391,10 @@ def create_app(settings: Settings | None = None, clock: Any = None) -> FastAPI:
     @app.get("/healthz")
     @app.get("/health")
     def healthz() -> Response:
+        created_at = None
         try:
             container.store.ping()
+            created_at = storage_created_at(container)
             database = "ok"
         except Exception:
             log.exception("database ping failed")
@@ -333,6 +402,9 @@ def create_app(settings: Settings | None = None, clock: Any = None) -> FastAPI:
         return JSONResponse(
             {"status": "ok" if database == "ok" else "error", "database": database,
              "missing": container.missing,
+             "storage_created_at": created_at,
+             "tick": {"status": ticker.status, "interval_s": ticker.interval,
+                      "last_run_at": ticker.last_run_at},
              "llm_key_set": settings.nvidia_api_key is not None,
              "eval_hooks": settings.enable_eval_hooks},
             200 if database == "ok" else 503)
