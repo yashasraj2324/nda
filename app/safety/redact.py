@@ -1,9 +1,14 @@
-"""Local, rule-based PII redaction. Fails closed: when a text looks like it holds
-an address or a spelled-out number, `llm_allowed` is False.
+"""Local, rule-based PII redaction. Fails closed.
 
-Limit: a name is only caught if it is in `KnownPII` or follows "my name is" and
-similar. An address with no house number, locality word or landmark word is not
-recognised.
+`llm_allowed` is True only if every word left after masking is on the allow list
+in `vocab.py`, so an unknown name, or an address with no house, locality or
+landmark word, keeps the whole message away from a model.
+
+`text` also serves the log handler, which needs developer messages kept
+readable: unknown words stay in it. Never send or store it when `llm_allowed`
+is False.
+
+Limit: a name or place made only of everyday words is not recognised.
 """
 
 from __future__ import annotations
@@ -12,16 +17,18 @@ import re
 import unicodedata
 
 from app.contracts import KnownPII, RedactedText
+from app.safety.vocab import NUMBER_WORDS, WORDS
 
-_DIGITS = {ord(c): str(unicodedata.digit(c))
-           for start in (0x0966, 0x0BE6) for c in map(chr, range(start, start + 10))}
-_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u2060\ufeff\u00ad"))
+MAX_LLM_CHARS = 300
+_DIGITS = {code: str(unicodedata.decimal(chr(code)))
+           for code in range(0x80, 0x20000) if unicodedata.category(chr(code)) == "Nd"}
+_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad"))
 
 # Our own identifiers and timestamps: digit runs inside them are not PII.
 _PROTECTED = re.compile(
     r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"
     r"|\b(?:DLV|NDR)[A-Z0-9]{4,}\b"
-    r"|\bt_[0-9a-f]{20}\b|\bndr-[0-9a-f]{40}\b|\bref:[0-9a-f]{12}\b"
+    r"|\bt_[0-9a-f]{20}\b|\bob_[0-9a-f]{30}\b|\bndr-[0-9a-f]{40}\b|\bref:[0-9a-f]{12}\b"
     r"|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"
     r"|\b(?=[0-9]*[a-f])(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})\b"
 )
@@ -98,6 +105,35 @@ def _mask_number(match: re.Match[str]) -> str:
     return found
 
 
+_PLACEHOLDER = re.compile(r"<(?:NAME|PHONE|PINCODE)>")
+_SHORT_NUMBER = re.compile(r"\d{1,2}(?:st|nd|rd|th|am|pm)?")
+
+
+def _tokens(text: str) -> list[str]:
+    """Split on punctuation, symbols and space. Indic vowel signs stay attached."""
+    spaced = "".join(c if c == "'" or unicodedata.category(c)[0] in "LMN" else " " for c in text)
+    return [t for t in (w.strip("'") for w in spaced.lower().split()) if t]
+
+
+def safe_for_llm(text: str) -> bool:
+    """True if masked `text` holds nothing but placeholders, everyday words and at
+    most two short numbers. The gateway checks this again before sending."""
+    if len(text) > MAX_LLM_CHARS or "<ADDRESS>" in text or _ADDRESS.search(text):
+        return False
+    rest = _PLACEHOLDER.sub(" ", unicodedata.normalize("NFKC", text).replace("\u2019", "'"))
+    numbers = counted = 0
+    for token in _tokens(rest):
+        if _SHORT_NUMBER.fullmatch(token):
+            numbers += 1
+        elif token not in WORDS and token not in NUMBER_WORDS:
+            return False
+        # "do", "one" and the like are words too: a run of them is a number.
+        counted = counted + 1 if token in NUMBER_WORDS or token.isdigit() else 0
+        if counted > 2:
+            return False
+    return numbers <= 2
+
+
 class DefaultRedactor:
     def redact(self, text: str, known: KnownPII) -> RedactedText:
         text = unicodedata.normalize("NFKC", text).translate(_DIGITS).translate(_INVISIBLE)
@@ -121,4 +157,4 @@ class DefaultRedactor:
             # Which words belong to the address is a guess, so none of them are kept.
             return RedactedText(text="<ADDRESS>", llm_allowed=False)
         text = re.sub("\x00(.)\x00", lambda m: kept[ord(m[1]) - 0xE000], text)
-        return RedactedText(text=text, llm_allowed=not spelled)
+        return RedactedText(text=text, llm_allowed=not spelled and safe_for_llm(text))

@@ -1,0 +1,7 @@
+{% set kind = c.outcome.kind.value %}
+{% if kind == "reattempt" %}Re-attempt {{ "scheduled (not delivered)" if c.outcome.tms_confirmed else "requested, NOT confirmed" }}{% if c.outcome.reattempt %}: {{ c.outcome.reattempt.date }} {{ c.outcome.reattempt.slot.value }}{% endif %}
+{% elif kind == "address_update" %}Address update {{ "confirmed (not delivered)" if c.outcome.tms_confirmed else "NOT confirmed" }}
+{% elif kind == "prepaid" %}Prepaid switch {{ "requested in TMS (payment not confirmed)" if c.outcome.tms_confirmed else "NOT confirmed" }}
+{% elif kind == "rto" %}RTO {{ "confirmed" if c.outcome.tms_confirmed else "NOT confirmed" }}
+{% elif kind == "opt_out" %}Opted out{{ "" if c.outcome.tms_confirmed else " (TMS not yet confirmed; no messages are sent)" }}
+{% else %}{{ kind|label }}{% endif %}

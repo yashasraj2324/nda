@@ -57,6 +57,7 @@ class FakeTms:
         self.error_rate = error_rate
         self.rng = random.Random(seed)
         self.cache: dict[str, dict[str, Any]] = {}
+        self.webhooks: list[str] = []  # registrations; nothing is ever delivered
         self.calls: list[tuple[str, str]] = []  # (method, endpoint)
         self.posts: list[tuple[str, bytes]] = []  # (idempotency key, raw body) received
 
@@ -99,6 +100,9 @@ class FakeTms:
             shipment = self.shipments.get(parts[-1])
             response = (httpx.Response(200, json=shipment) if shipment
                         else _error(404, "NOT_FOUND"))
+        elif endpoint == "webhooks":
+            self.webhooks.append(json.loads(request.content)["url"])
+            response = httpx.Response(200, json=json.loads(request.content))
         else:
             response = self._write(request, parts[2], endpoint)
 

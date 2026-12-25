@@ -1,10 +1,11 @@
-# Per-brand settings. Unknown brands use `default`.
+# Per-brand settings. Unknown brands use `default`; a brand overrides single keys.
 # tone: casual | neutral | formal (changes the greeting only)
-# languages: only languages with written templates (English for now)
+# languages: en, hinglish, hi, ta, tanglish. A customer writing in another one is
+#   answered in the brand's first language. The wording still needs native review.
 # allowed_actions: what the bot may write for the brand; opt-out is always allowed
 default:
   tone: neutral
-  languages: [en]
+  languages: [en, hinglish, hi, ta, tanglish]
   allowed_actions: [reattempt, address, payment-mode, rto, opt-out]
 
 brands:

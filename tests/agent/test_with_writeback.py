@@ -3,7 +3,7 @@
 import pytest
 
 import fakes
-from app.agent.templates import EN
+from app.agent.templates import LANGS, TEMPLATES
 from app.contracts import Shipment, State, TmsTimelineEntry, TmsUnavailable
 from app.safety.guard import PromiseGuard
 from app.writeback.service import OutboxWriteback
@@ -84,8 +84,10 @@ def test_preflight_refusal(real, field, value, state):
     assert real.tms.sends == [] and real.conv.state is state
 
 
-def test_every_template_passes_the_guard():
-    values = {"brand": "Wakefit", "day": "Saturday 26 Dec", "slot": "evening",
-              "slots": "morning", "days": "Monday 28 Dec"}
-    for template_id, text in EN.items():
+@pytest.mark.parametrize("language", LANGS)
+def test_every_template_passes_the_guard(language):
+    values = {key: "x" for key in ("brand", "day", "slot", "slots", "days", "line1", "landmark",
+                                   "pincode", "contact")}
+    values["link"] = "https://pay.dellivery.example/AWB1"
+    for template_id, text in TEMPLATES[language].items():
         assert PromiseGuard().violations(text.format(greeting="Hi,", **values)) == [], template_id

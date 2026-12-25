@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Ops console{% endblock %} - Dellivery</title>
+<style>
+body{font:14px/1.45 system-ui,sans-serif;margin:0;padding:0 16px 32px;color:#1a1a1a;background:#fff}
+nav{padding:10px 0;border-bottom:1px solid #ddd;margin-bottom:12px}nav a{margin-right:16px}
+table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #e3e3e3;padding:5px 8px;text-align:left;vertical-align:top}
+.scroll{overflow-x:auto}.flag{background:#fff0c2;border:1px solid #d9a800;border-radius:3px;padding:0 5px;margin-right:4px;display:inline-block}
+.stop{background:#fde2e2;border:1px solid #b42318;border-radius:3px;padding:8px}
+.ok{background:#e3f4e5;border:1px solid #2e7d32;border-radius:3px;padding:8px}
+.msg{margin:6px 0;padding:6px 10px;border-radius:6px;max-width:640px;white-space:pre-wrap;overflow-wrap:anywhere}
+.customer{background:#eee}.agent{background:#e3efff;margin-left:40px}.operator{background:#e3f4e5;margin-left:40px}
+small{color:#555}form{margin:8px 0}input,select,textarea,button{font:inherit;padding:4px}textarea{width:100%;max-width:640px}
+fieldset{max-width:640px;border:1px solid #ccc;margin:8px 0}
+</style>
+<script src="/console/app.js" defer></script>
+</head>
+<body>
+<nav>
+<a href="/console{% if tenant %}?tenant={{ tenant|urlencode }}{% endif %}">Shipments</a>
+<a href="/console/metrics{% if tenant %}?tenant={{ tenant|urlencode }}{% endif %}">Metrics</a>
+{% if tenant %}<small>Tenant {{ tenant }}</small>{% endif %}
+</nav>
+{% block body %}{% endblock %}
+</body>
+</html>

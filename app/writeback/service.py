@@ -230,6 +230,9 @@ class OutboxWriteback:
         # Calls must end before the lease does.
         within = Deadline(at=min(deadline.at, until - timedelta(seconds=10)))
         sent_before = leased.attempts  # > 0: an earlier request may have landed
+        # T6: after an opt-out the TMS refuses every other write, so it goes last.
+        if leased.action is Action.OPT_OUT and self._earlier_unsettled(leased):
+            return self._defer(leased, "AFTER_EARLIER_WRITE")
         # A preflight read is only current if nothing was sent since.
         shipment = snapshot if sent_before == 0 else None
         if shipment is None:
@@ -277,6 +280,14 @@ class OutboxWriteback:
             return self._defer(leased, "RESPONSE_MISMATCH")
         return self._confirm(leased, response, via="response")
 
+    def _earlier_unsettled(self, opt_out: OutboxEntry) -> bool:
+        ids = {e.data.get("entry_id")
+               for e in self._store.timeline.for_shipment(opt_out.tenant_id, opt_out.awb)
+               if e.kind is TimelineKind.WRITE_QUEUED
+               and e.data.get("action") != Action.OPT_OUT.value}
+        others = (self._store.outbox.get(i) for i in ids if i)
+        return any(o is not None and o.status not in TERMINAL for o in others)
+
     # -- recording ------------------------------------------------------------
     def _confirm(self, entry: OutboxEntry, shipment: Shipment, *, via: str) -> OutboxEntry:
         entry.status = OutboxStatus.CONFIRMED
@@ -284,8 +295,8 @@ class OutboxWriteback:
         entry.last_error_code = None
         entry.lease_until = None
         entry.updated_at = self._clock.now()
-        self._store.outbox.update(entry)
         self._record(entry, TimelineKind.WRITE_CONFIRMED, via=via)
+        self._store.outbox.update(entry)
         return entry
 
     def _finish(self, entry: OutboxEntry, status: OutboxStatus, code: str) -> OutboxEntry:
@@ -293,8 +304,8 @@ class OutboxWriteback:
         entry.last_error_code = code
         entry.lease_until = None
         entry.updated_at = self._clock.now()
-        self._store.outbox.update(entry)
         self._record(entry, TimelineKind.WRITE_REJECTED, error_code=code, status=status.value)
+        self._store.outbox.update(entry)
         return entry
 
     def _defer(self, entry: OutboxEntry, code: str) -> OutboxEntry:

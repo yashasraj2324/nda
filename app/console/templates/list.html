@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Shipments{% endblock %}
+{% block body %}
+<div id="summary" data-live>
+<p>
+{% for key, text in [("any", "Need attention"), ("unknown_write", "Unconfirmed TMS writes"), ("no_reply", "No-reply handoffs"), ("opted_out", "Opted out")] %}
+<a class="flag" href="/console?tenant={{ (tenant or '')|urlencode }}&amp;attention={{ key }}">{{ text }}: {{ counts[key] }}</a>
+{% endfor %}
+<small>{{ waiting }} ingested NDRs not yet contacted.</small>
+</p>
+</div>
+<form method="get" action="/console">
+{% macro pick(name, label, options) %}
+<label>{{ label }}
+<select name="{{ name }}"><option value="">all</option>
+{% for value, text in options %}<option value="{{ value }}"{% if filters[name] == value %} selected{% endif %}>{{ text }}</option>{% endfor %}
+</select></label>
+{% endmacro %}
+<label>Tenant <select name="tenant">{% for t in tenants %}<option value="{{ t }}"{% if t == tenant %} selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+{% set state_options = [] %}{% for s in states %}{% set _ = state_options.append((s, s|label)) %}{% endfor %}
+{% set reason_options = [] %}{% for r in reasons %}{% set _ = reason_options.append((r, r|label)) %}{% endfor %}
+{% set brand_options = [] %}{% for b in brands %}{% set _ = brand_options.append((b, b)) %}{% endfor %}
+{% set language_options = [] %}{% for l in languages %}{% set _ = language_options.append((l, l)) %}{% endfor %}
+{% set attention_options = [("any", "needs attention"), ("opted_out", "opted out")] %}{% for key, text in attention_labels.items() %}{% set _ = attention_options.append((key, text)) %}{% endfor %}
+{{ pick("state", "Status", state_options) }}
+{{ pick("reason", "Reason", reason_options) }}
+{{ pick("brand", "Brand", brand_options) }}
+{{ pick("language", "Language", language_options) }}
+{{ pick("attention", "Attention", attention_options) }}
+<button>Filter</button>
+</form>
+<div id="rows" data-live class="scroll">
+<p>{{ total }} conversations. Page {{ page }} of {{ pages }}.</p>
+<table>
+<tr><th>Shipment</th><th>Brand</th><th>Reason</th><th>Language</th><th>Status</th><th>Outcome</th><th>Attention</th><th>Updated (IST)</th></tr>
+{% for c in rows %}
+<tr>
+<td><a href="/console/c/{{ c.id }}">{{ c.awb }}</a></td>
+<td>{{ c.brand }}</td>
+<td>{{ c.reason_code|label }}</td>
+<td>{{ c.language.value }}</td>
+<td>{{ c.state.value|label }}</td>
+<td>{% if c.outcome %}{% include "outcome.html" %}{% endif %}</td>
+<td>{% for f in flags[c.id] %}<span class="flag">{{ attention_labels.get(f, f) }}</span>{% endfor %}{% if c.state.value == "opted_out" %}<span class="flag">Opted out</span>{% endif %}</td>
+<td>{{ c.updated_at|ist }}</td>
+</tr>
+{% else %}
+<tr><td colspan="8">Nothing matches.</td></tr>
+{% endfor %}
+</table>
+{% if page > 1 %}<a href="/console?{% for k, v in filters.items() %}{{ k }}={{ v|urlencode }}&amp;{% endfor %}page={{ page - 1 }}">Previous</a>{% endif %}
+{% if page < pages %}<a href="/console?{% for k, v in filters.items() %}{{ k }}={{ v|urlencode }}&amp;{% endfor %}page={{ page + 1 }}">Next</a>{% endif %}
+</div>
+{% endblock %}

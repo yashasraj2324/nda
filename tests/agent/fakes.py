@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 
 from app.contracts import (
-    IST, NdrEvent, OutboxStatus, Shipment, WritebackResult,
+    IST, NdrEvent, OutboxStatus, PincodeInfo, Shipment, WritebackResult,
 )
 
 PHONE = "9000000001"
@@ -32,6 +32,14 @@ class FakeTms:
     def __init__(self):
         self.ndrs = {"AWB1": ndr()}
         self.status, self.opted_out, self.calls, self.error = "NDR", False, [], None
+        self.unserviceable, self.pin_error, self.pins = {"999999"}, None, []
+
+    def check_pincode(self, pincode, **kw):
+        self.pins.append(pincode)
+        if self.pin_error:
+            raise self.pin_error
+        ok = pincode not in self.unserviceable
+        return PincodeInfo(pincode=pincode, valid=True, serviceable=ok)
 
     def for_tenant(self, tenant_id):
         self.tenant_id = tenant_id

@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}{{ conv.awb }}{% endblock %}
+{% block body %}
+<h2>Shipment {{ conv.awb }}</h2>
+{% if error %}<p class="stop" role="alert">{{ error }}</p>{% endif %}
+{% if notice %}<p class="ok" role="status">{{ notice }}</p>{% endif %}
+<p id="stale" class="flag" hidden>The conversation status changed. Reload the page before acting.</p>
+
+<div id="status" data-live>
+<p>
+<b>Status:</b> {{ conv.state.value|label }} &middot; <b>Brand:</b> {{ conv.brand }} &middot;
+<b>Reason:</b> {{ conv.reason_code|label }} &middot; <b>Language:</b> {{ conv.language.value }}
+{% if conv.outcome %}&middot; <b>Outcome:</b> {% set c = conv %}{% include "outcome.html" %}{% endif %}
+</p>
+<p>{% for f in flags %}<span class="flag">{{ attention_labels.get(f, f) }}</span>{% endfor %}</p>
+{% if opted_out %}<p class="stop">Opted out. Nothing can be sent to this customer.</p>{% endif %}
+</div>
+
+<p><a href="{{ chat_url }}" target="_blank" rel="noopener noreferrer">Customer chat page</a>
+<small>The customer's private link. Anything typed there counts as the customer's own reply.</small></p>
+{% if ndr %}
+<p><b>Customer:</b> {{ ndr.customer.name|mask }} &middot; phone {{ phone }}<br>
+<b>Address on NDR:</b> {{ ndr.address.line1|mask }}, {{ ndr.address.landmark or "no landmark" }}, {{ ndr.address.city }} {{ ndr.address.pincode }}<br>
+<b>Attempt:</b> {{ ndr.attempt_no }} at {{ ndr.attempted_at|ist }} IST &middot; {{ ndr.payment_mode }} &middot; COD amount {{ ndr.cod_amount }}<br>
+<b>Courier remark:</b> {{ ndr.courier_remark|mask }}</p>
+{% endif %}
+
+<h3>Conversation</h3>
+<div id="messages" data-live>
+{% for m in messages %}
+<div class="msg {{ m.sender.value }}"><small>{{ m.sender.value }} &middot; {{ m.at|ist }}</small><br>{{ m.text|mask }}</div>
+{% else %}<p>No messages.</p>{% endfor %}
+</div>
+
+<div id="controls" data-state="{{ conv.state.value }}{{ ' out' if opted_out else '' }}">
+{% if not opted_out and conv.state.value != "human" %}
+<form method="post" action="/console/c/{{ conv.id }}/takeover">
+<button>Take over</button> <small>Stops the agent replying and writing at once.</small>
+</form>
+{% endif %}
+{% if conv.state.value == "human" %}
+{% if not opted_out %}
+<form method="post" action="/console/c/{{ conv.id }}/message">
+<label>Message to customer<br><textarea name="text" rows="3" maxlength="{{ max_message }}" required>{{ draft_text }}</textarea></label><br>
+<button>Send</button>
+</form>
+<h3>Record an outcome</h3>
+<p><small>Written to the TMS through the outbox. One write of each type per NDR.</small></p>
+<form method="post" action="/console/c/{{ conv.id }}/outcome" data-confirm="Write this re-attempt to the TMS?">
+<input type="hidden" name="action" value="reattempt">
+<fieldset><legend>Re-attempt</legend>
+<select name="when" required>{% for s in slot_choices %}<option value="{{ s }}">{{ s }}</option>{% endfor %}</select>
+<button>Schedule re-attempt</button></fieldset>
+</form>
+<form method="post" action="/console/c/{{ conv.id }}/outcome" data-confirm="Write this address to the TMS?">
+<input type="hidden" name="action" value="address">
+<fieldset><legend>Corrected address (does not schedule a re-attempt)</legend>
+<input name="line1" placeholder="House and street" required>
+<input name="landmark" placeholder="Landmark" required>
+<input name="city" placeholder="City" value="{{ ndr.address.city if ndr else '' }}" required>
+<input name="pincode" placeholder="Pincode" pattern="[0-9]{6}" required>
+<button>Update address</button></fieldset>
+</form>
+<form method="post" action="/console/c/{{ conv.id }}/outcome" data-confirm="Switch this shipment to prepaid?">
+<input type="hidden" name="action" value="payment-mode">
+<fieldset><legend>Prepaid</legend><button>Request prepaid switch</button></fieldset>
+</form>
+<form method="post" action="/console/c/{{ conv.id }}/outcome" data-confirm="Return this shipment to the seller (RTO)? This cannot be undone here.">
+<input type="hidden" name="action" value="rto">
+<fieldset><legend>Return to origin</legend>
+<select name="rto_reason">{% for r in rto_reasons %}<option value="{{ r }}">{{ r|label }}</option>{% endfor %}</select>
+<button>Confirm RTO</button></fieldset>
+</form>
+{% endif %}
+<form method="post" action="/console/c/{{ conv.id }}/release">
+<button>Hand back</button> <small>Returns it to the desk queue.</small>
+</form>
+{% endif %}
+</div>
+
+<h3>TMS writes</h3>
+<div id="writes" data-live class="scroll">
+<table>
+<tr><th>Action</th><th>Status</th><th>Slot</th><th>Error code</th><th>At (IST)</th></tr>
+{% for w in writes %}
+<tr><td>{{ w.action|label }}</td>
+<td>{% if w.status == "confirmed" %}confirmed by TMS{% elif w.status in ("unknown", "pending", "sending") %}<span class="flag">NOT confirmed ({{ w.status }})</span>{% else %}{{ w.status }}{% endif %}</td>
+<td>{{ w.date or "" }} {{ w.slot or "" }}</td><td>{{ w.error_code or "" }}</td><td>{{ w.at|ist }}</td></tr>
+{% else %}<tr><td colspan="5">No writes.</td></tr>{% endfor %}
+</table>
+</div>
+
+<h3>Shipment timeline</h3>
+<div id="timeline" data-live class="scroll">
+<table>
+<tr><th>At (IST)</th><th>Event</th><th>Detail</th></tr>
+{% for e in timeline %}
+<tr><td>{{ e.at|ist }}</td><td>{{ e.kind.value|label }}</td>
+<td>{% for k, v in e.data.items() %}{{ k }}: {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+{% else %}<tr><td colspan="3">No events.</td></tr>{% endfor %}
+</table>
+</div>
+{% endblock %}

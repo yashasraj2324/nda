@@ -186,3 +186,17 @@ def test_timeline_and_result_hold_no_address(world):
     stored = str(world.store.timeline.for_shipment(world.tenant, "AWB00000"))
     stored += str(entry_of(world).result)
     assert "Test Street" not in stored and "400010" not in stored
+
+
+def test_opt_out_waits_for_an_unsettled_write(world):
+    world.fake.faults["reattempt"] = ["drop_before"]
+    world.submit(seconds=0.5)  # confirmed by the customer, outcome unknown
+    opt_out = WriteIntent(tenant_id=world.tenant, ndr_id="NDR00000", awb="AWB00000",
+                          action=Action.OPT_OUT, payload={})
+    assert world.submit(opt_out, seconds=0.5).status is OutboxStatus.UNKNOWN
+    assert len(world.fake.posts) == 1  # the opt-out was held back
+    world.clock.sleep(600)
+    world.drain()
+    world.clock.sleep(600)
+    world.drain()
+    assert world.fake.scheduled() == 1 and world.fake.shipments["AWB00000"]["opted_out"]

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Metrics{% endblock %}
+{% block body %}
+<h2>Metrics</h2>
+<form method="get" action="/console/metrics">
+<label>Tenant <select name="tenant">{% for t in tenants %}<option value="{{ t }}"{% if t == tenant %} selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+<button>Show</button>
+</form>
+{% if metrics %}
+<div id="metrics" data-live class="scroll">
+<table>
+<tr><th>Metric</th><th>Value</th><th>Definition</th></tr>
+{% for name, value, definition in metrics.rows %}<tr><td>{{ name }}</td><td><b>{{ value }}</b></td><td>{{ definition }}</td></tr>{% endfor %}
+</table>
+<p>Confirmed outcomes among contacted NDRs: re-attempt scheduled {{ metrics.by_action["reattempt"] }},
+address {{ metrics.by_action["address"] }}, prepaid switch {{ metrics.by_action["payment-mode"] }},
+RTO {{ metrics.by_action["rto"] }}, opt-out {{ metrics.by_action["opt-out"] }}.
+LLM calls {{ metrics.llm_calls }} ({{ metrics.tokens_in }} tokens in, {{ metrics.tokens_out }} out).</p>
+</div>
+{% else %}<p>No data.</p>{% endif %}
+{% endblock %}

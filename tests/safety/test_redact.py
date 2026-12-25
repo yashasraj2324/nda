@@ -18,24 +18,24 @@ PII = [
     ("nau aath saat chhe paanch chaar teen do ek shunya", ["aath saat", "teen do"]),
     ("नौ आठ सात छह पांच चार तीन दो एक शून्य", ["आठ सात"]),
     ("ஒன்பது எட்டு ஏழு ஆறு ஐந்து நான்கு", ["எட்டு ஏழு"]),
-    ("pin560038", ["560038"]),
-    ("pincode 560 038", ["560 038"]),
-    ("pincode 41102", ["41102"]),
-    ("mail me at asha.k@example.com", ["asha", "example"]),
-    ("my name is Ketaki Bhonsle", ["Ketaki", "Bhonsle"]),
+    ("pin999321", ["999321"]),
+    ("pincode 999 321", ["999 321"]),
+    ("pincode 99887", ["99887"]),
+    ("mail me at plimsy.d@example.com", ["plimsy", "example"]),
+    ("my name is Plimsy Dorvak", ["Plimsy", "Dorvak"]),
 ]
 
 ADDRESSES = [
-    "Flat 914, Quillon Apartments, Sector 88, near SBI ATM, pincode 560038",
-    "House 97, 8th Cross, Velmurugan Nagar, landmark Hanuman temple, pin 411021",
-    "Z-97, Quillon Grove Extension, 400021",
-    "981, Quillon Lines",
-    "I stay at Rose Villa, Andheri West",
-    "मकान 12, गांधी नगर, मंदिर के पास",
-    "गांधी नगर में रहता हूँ",
-    "எண் 5, காந்தி தெரு, கோயில் அருகில், 600020",
-    "Gandhi Nagar mein, school ke peeche",
-    "rajajinagar bus stand pakkathula",
+    "Flat 914, Vrimpo Apartments, Sector 88, near Tolnar ATM, pincode 999321",
+    "House 97, 8th Cross, Tolnar Nagar, landmark Blimpton temple, pin 998877",
+    "Z-97, Vrimpo Park Extension, 997766",
+    "77, Vrimpo Lines",
+    "I stay at Zentrix Villa, Tolnar West",
+    "मकान 12, ज़ोरवा नगर, मंदिर के पास",
+    "ज़ोरवा नगर में रहता हूँ",
+    "எண் 5, ஸோர்வா தெரு, கோயில் அருகில், 996655",
+    "Vrimpo Nagar mein, school ke peeche",
+    "vrimponagar bus stand pakkathula",
 ]
 
 
@@ -53,10 +53,10 @@ def test_address_never_reaches_llm(text):
 
 
 def test_known_values_masked():
-    known = KnownPII(name="Zubina Thevar", address_lines=["Rosewood, Hill View"], pincodes=["400013"])
-    out = DefaultRedactor().redact("Zubina here, kal aana", known)
+    known = KnownPII(name="Zubeen Qarwal", address_lines=["Zentrix, Quorum View"], pincodes=["995544"])
+    out = DefaultRedactor().redact("Zubeen here, kal aana", known)
     assert out.text == "<NAME> here, kal aana" and out.llm_allowed
-    out = DefaultRedactor().redact("rosewood hill view mein chhod do", known)
+    out = DefaultRedactor().redact("zentrix quorum view mein chhod do", known)
     assert (out.text, out.llm_allowed) == ("<ADDRESS>", False)
 
 
@@ -70,8 +70,8 @@ def test_ordinary_text_still_goes_to_llm(text):
 
 
 def test_identifiers_and_dates_kept():
-    text = ("DLVSAMPLE100000 NDRSAMPLE00001 t_0123456789abcdef0123 2026-12-25T10:57:03.180+00:00 "
-            "c_id 3f2a9c1b4d5e6f708192a3b4c5d6e7f8 status 200")
+    text = ("DLVTEST000000 NDRTEST00000 t_0123456789abcdef0123 2026-12-25T10:57:03.180+00:00 "
+            "ob_1234567890abcdef1234567890abcd c_id 3f2a9c1b4d5e6f708192a3b4c5d6e7f8 status 200")
     assert DefaultRedactor().redact(text, KnownPII()).text == text
 
 
@@ -89,11 +89,11 @@ def lines():
     log.removeHandler(handler)
 
 
-PHONE, PIN, LINE = "9876543210", "560038", "Flat 914, Quillon Apartments, Sector 88"
+PHONE, PIN, LINE = "9876543210", "999321", "Flat 914, Vrimpo Apartments, Sector 88"
 
 
 def assert_clean(text):
-    for leak in (PHONE, PIN, "Quillon", "302"):
+    for leak in (PHONE, PIN, "Vrimpo", "302"):
         assert leak not in text
 
 
@@ -116,7 +116,7 @@ def test_log_exception_text(lines):
     out = stream.getvalue()
     assert "ValueError" in out
     # The frames name this file, whose source is not printed.
-    assert PHONE not in out and "Quillon" not in out
+    assert PHONE not in out and "Vrimpo" not in out
 
 
 def test_app_json_formatter(lines, monkeypatch, tmp_path):
@@ -137,3 +137,16 @@ def test_app_json_formatter(lines, monkeypatch, tmp_path):
     out = stream.getvalue()
     assert_clean(out)
     assert "tms-key" not in out
+
+
+@pytest.mark.parametrize("text", [
+    "I am Plimsy",
+    "Vrimpo Tolnar",
+    "please deliver to Zentrix Quorum",
+    "प्लिम्सी को दे देना",
+    "டோல்னார் விரிம்போ",
+    "ungal parcel vrimpo kitta kudunga",
+    "B 12 Vrimpo",
+])
+def test_unknown_words_keep_text_from_the_model(text):
+    assert not DefaultRedactor().redact(text, KnownPII()).llm_allowed

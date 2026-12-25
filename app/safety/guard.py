@@ -12,15 +12,21 @@ import re
 import unicodedata
 
 _TOPICS = {
-    "refund": r"(?:money|amount)\s+(?:will\s+be|gets?)\s+returned|refund|reimburs|money[\s-]*back|(?:paise?|paisa|amount)\s+(?:\w+\s+){0,2}?(?:wapas|vapas|waapas|lauta)|"
+    "refund": r"(?:amount|money)\s+(?:will\s+be\s+)?credited\s+back|(?:pay|give)\s+you\s+back\b|पैसा\s+(?:\S+\s+){0,3}?वापस|பணம்\s+(?:\S+\s+)?வாபஸ்|"
+        r"(?:money|amount)\s+(?:will\s+be|gets?)\s+returned|refund|reimburs|money[\s-]*back|(?:paise?|paisa|amount)\s+(?:\w+\s+){0,2}?(?:wapas|vapas|waapas|lauta)|"
               r"रिफ(?:़)?ं?न?्?ड|(?:पैसे|पैसा|राशि)\s+(?:\S+\s+){0,2}?(?:वापस|लौटा)|"
               r"ரீ?[ஃப]+ண்ட்|ரீஃபண்ட்|ரிஃபண்ட்|பண(?:ம்|த்தை)\s+(?:\S+\s+)?திரு(?:ம்ப|ப்பி)|"
               r"pana(?:m|tha|thai)\s+(?:thirumba|thiruppi)",
-    "discount": r"(?:rupees|rs\.?|₹)\s*(?:\d+\s*)?less\b|\d+\s*(?:rupees|rs)\s+less|paise?\s+kam\s+(?:kar|le|de)|discount|\d+\s*(?:%|percent)|(?:rs\.?|₹|inr)\s*\d+\s*off\b|half\s+price|price\s+(?:reduc|drop)|"
+    "discount": r"\bflat\s+\d+\s+off\b|knock\s+(?:\S+\s+){0,2}?off\b|cheaper\b|pay\s+less\b|(?:reduce|lower|cut)\s+(?:the\s+|your\s+)?(?:price|amount|bill|cost)|dis-count|"
+                r"(?:rupaye|rupees|rupay|paise|paisa|daam|rate)\s+(?:\S+\s+)?kam\b|\boffer\s+(?:for\s+you|mil|kidaik)|(?:an|special)\s+offer\b|"
+                r"riyaa?yat|रियायत|(?:कीमत|दाम)\s+कम|ऑफ़?र\s+(?:\S+\s+)?मिल|ஆஃபர்|விலை(?:யைக்|யை)?\s*குறை|vilai\s+(?:\S+\s+)?kurai|"
+        r"(?:rupees|rs\.?|₹)\s*(?:\d+\s*)?less\b|\d+\s*(?:rupees|rs)\s+less|paise?\s+kam\s+(?:kar|le|de)|discount|\d+\s*(?:%|percent)|(?:rs\.?|₹|inr)\s*\d+\s*off\b|half\s+price|price\s+(?:reduc|drop)|"
                 r"coupon|voucher|promo\s*code|chh?oot(?!\s*(?:ga|gay|gai|ja))|\bchhut(?!\s*(?:ga|ja))|"
                 r"kam\s+(?:daam|price|paise)|डिस्काउंट|छूट(?!\s*(?:ग|जा|चुक))|कूपन|"
                 r"தள்ளுபடி|டிஸ்கவுண்ட்|சலுகை|கூப்பன்|thall?upadi",
-    "free_delivery": r"(?:won't|will not|don't|do not|no need to)\s+(?:have to\s+|need to\s+)?pay\s+(?:\w+\s+){0,2}?(?:delivery|shipping)|"
+    "free_delivery": r"on\s+the\s+house|freebie|free\s+gift|(?:no|zero)\s+(?:\S+\s+)?charges?\s+(?:for|on)\b|(?:won't|will\s+not)\s+(?:cost|charge)\s+you|"
+                     r"(?:extra|koi)\s+(?:\S+\s+)?charge\s+(?:nahi|nahin)|निःशुल्क|निशुल्क|kattanam\s+(?:\S+\s+)?(?:illai|illa\b|kidaiyathu)|"
+        r"(?:won't|will not|don't|do not|no need to)\s+(?:have to\s+|need to\s+)?pay\s+(?:\w+\s+){0,2}?(?:delivery|shipping)|"
                      r"(?:delivery|shipping)\s+(?:charges?|fees?|cost)\s+(?:will\s+be\s+|is\s+|are\s+)?on\s+us|"
                      r"(?:डिलीवरी|डिलिवरी)[^।.!?]{0,30}?(?:पैसा|पैसे|शुल्क|चार्ज)\s+नहीं\s+(?:लिया|लगे|देना)|"
                      r"free\s+(?:\w+\s+)?(?:delivery|shipping|re-?delivery|re-?attempt)|for\s+free\b|"
@@ -58,6 +64,7 @@ _AFFIRMS = re.compile(
 class PromiseGuard:
     def violations(self, text: str) -> list[str]:
         text = unicodedata.normalize("NFKC", text).replace("’", "'")
+        text = re.sub(r"(?<=[A-Za-z])0(?=[A-Za-z])", "o", text)
         text = re.sub("[\u200b\u2060\ufeff\u00ad]", "", text)
         found: list[str] = []
         for sentence in _SENTENCE.split(text):
